@@ -1,0 +1,174 @@
+use chrono::{DateTime, Datelike, Duration, Utc};
+use serde::{Deserialize, Serialize};
+use tauri::State;
+
+use crate::db::Database;
+use crate::domain::pr_engine::round2;
+use crate::error::AppResult;
+use crate::io::profiles::{ProfilesRegistry, ProfilesStore, UserProfile};
+use crate::io::settings::{AppSettings, SettingsStore};
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateProfilePayload {
+    pub name: String,
+    pub avatar_color: String,
+    pub bio: String,
+    pub training_goal: String,
+    pub experience_level: String,
+    pub weekly_target_workouts: u32,
+    pub switch_immediately: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SwitchProfileResult {
+    pub registry: ProfilesRegistry,
+    pub settings: AppSettings,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileStatsDto {
+    pub total_workouts: i64,
+    pub workouts_this_week: i64,
+    pub total_volume_kg: f64,
+    pub total_working_sets: i64,
+    pub total_prs: i64,
+    pub total_routines: i64,
+}
+
+#[tauri::command]
+pub fn profile_list(store: State<'_, ProfilesStore>) -> AppResult<ProfilesRegistry> {
+    store.list()
+}
+
+#[tauri::command]
+pub fn profile_create(
+    profiles: State<'_, ProfilesStore>,
+    db: State<'_, Database>,
+    settings_store: State<'_, SettingsStore>,
+    payload: CreateProfilePayload,
+) -> AppResult<SwitchProfileResult> {
+    let created = profiles.create(
+        payload.name,
+        payload.avatar_color,
+        payload.bio,
+        payload.training_goal,
+        payload.experience_level,
+        payload.weekly_target_workouts,
+    )?;
+
+    let settings = if payload.switch_immediately {
+        let dir = profiles.set_active(&created.id)?;
+        db.switch_to(dir.join("ironlog.db"))?;
+        settings_store.switch_to(dir.join("settings.json"))?
+    } else {
+        settings_store.get()?
+    };
+
+    Ok(SwitchProfileResult {
+        registry: profiles.list()?,
+        settings,
+    })
+}
+
+#[tauri::command]
+pub fn profile_update(
+    profiles: State<'_, ProfilesStore>,
+    profile: UserProfile,
+) -> AppResult<ProfilesRegistry> {
+    profiles.update(profile)?;
+    profiles.list()
+}
+
+#[tauri::command]
+pub fn profile_switch(
+    profiles: State<'_, ProfilesStore>,
+    db: State<'_, Database>,
+    settings_store: State<'_, SettingsStore>,
+    profile_id: String,
+) -> AppResult<SwitchProfileResult> {
+    let dir = profiles.set_active(&profile_id)?;
+    db.switch_to(dir.join("ironlog.db"))?;
+    let settings = settings_store.switch_to(dir.join("settings.json"))?;
+
+    Ok(SwitchProfileResult {
+        registry: profiles.list()?,
+        settings,
+    })
+}
+
+#[tauri::command]
+pub fn profile_delete(
+    profiles: State<'_, ProfilesStore>,
+    db: State<'_, Database>,
+    settings_store: State<'_, SettingsStore>,
+    profile_id: String,
+) -> AppResult<SwitchProfileResult> {
+    let switched_dir = profiles.delete(&profile_id)?;
+    let settings = if let Some(dir) = switched_dir {
+        db.switch_to(dir.join("ironlog.db"))?;
+        settings_store.switch_to(dir.join("settings.json"))?
+    } else {
+        settings_store.get()?
+    };
+
+    Ok(SwitchProfileResult {
+        registry: profiles.list()?,
+        settings,
+    })
+}
+
+#[tauri::command]
+pub fn profile_get_stats(db: State<'_, Database>) -> AppResult<ProfileStatsDto> {
+    let today = Utc::now().date_naive();
+    let offset = today.weekday().num_days_from_monday() as i64;
+    let week_start = (today - Duration::days(offset))
+        .and_hms_opt(0, 0, 0)
+        .unwrap()
+        .and_utc()
+        .to_rfc3339();
+
+    db.with_conn(|conn| {
+        let (total_workouts, total_volume_kg, total_working_sets): (i64, f64, i64) = conn
+            .query_row(
+                "SELECT COUNT(*), COALESCE(SUM(total_volume_kg), 0), COALESCE(SUM(total_working_sets), 0)
+                 FROM workouts WHERE status = 'completed'",
+                [],
+                |r| Ok((r.get(0)?, round2(r.get(1)?), r.get(2)?)),
+            )?;
+
+        let mut stmt = conn.prepare(
+            "SELECT started_at FROM workouts WHERE status = 'completed' AND started_at >= ?1",
+        )?;
+        let rows = stmt.query_map([&week_start], |r| r.get::<_, String>(0))?;
+        let mut workouts_this_week = 0_i64;
+        for r in rows {
+            if DateTime::parse_from_rfc3339(&r?).is_ok() {
+                workouts_this_week += 1;
+            }
+        }
+
+        let total_prs: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM personal_records WHERE is_current = 1",
+            [],
+            |r| r.get(0),
+        )?;
+
+        let total_routines: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM routines WHERE is_archived = 0",
+            [],
+            |r| r.get(0),
+        )?;
+
+        Ok(ProfileStatsDto {
+            total_workouts,
+            workouts_this_week,
+            total_volume_kg,
+            total_working_sets,
+            total_prs,
+            total_routines,
+        })
+    })
+}

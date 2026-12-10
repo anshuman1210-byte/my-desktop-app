@@ -174,9 +174,8 @@ struct ArchiveMeasurement {
 
 fn backups_dir(app: &AppHandle) -> AppResult<PathBuf> {
     let dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| AppError::Internal(e.to_string()))?
+        .state::<crate::io::profiles::ProfilesStore>()
+        .active_profile_dir()?
         .join("backups");
     fs::create_dir_all(&dir)?;
     Ok(dir)

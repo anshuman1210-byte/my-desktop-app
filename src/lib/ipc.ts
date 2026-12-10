@@ -431,7 +431,59 @@ export const ipc = {
     invoke<ImportSummary>("import_full_json", { jsonContent }),
   importCsv: (format: "hevy" | "strong", csvContent: string) =>
     invoke<ImportSummary>("import_csv", { format, csvContent }),
+
+  // User Profiles
+  listProfiles: () => invoke<ProfilesRegistry>("profile_list"),
+  createProfile: (payload: {
+    name: string;
+    avatarColor: string;
+    bio: string;
+    trainingGoal: UserProfile["trainingGoal"];
+    experienceLevel: UserProfile["experienceLevel"];
+    weeklyTargetWorkouts: number;
+    switchImmediately: boolean;
+  }) => invoke<SwitchProfileResult>("profile_create", { payload }),
+  updateProfile: (profile: UserProfile) =>
+    invoke<ProfilesRegistry>("profile_update", { profile }),
+  switchProfile: (profileId: string) =>
+    invoke<SwitchProfileResult>("profile_switch", { profileId }),
+  deleteProfile: (profileId: string) =>
+    invoke<SwitchProfileResult>("profile_delete", { profileId }),
+  getProfileStats: () => invoke<ProfileStats>("profile_get_stats"),
 };
+
+// ============================================================
+// USER PROFILES
+// ============================================================
+export interface UserProfile {
+  id: string;
+  name: string;
+  avatarColor: string;
+  bio: string;
+  trainingGoal: "hypertrophy" | "strength" | "powerlifting" | "fat_loss" | "general";
+  experienceLevel: "beginner" | "intermediate" | "advanced";
+  weeklyTargetWorkouts: number;
+  createdAt: string;
+}
+
+export interface ProfilesRegistry {
+  activeProfileId: string;
+  profiles: UserProfile[];
+}
+
+export interface SwitchProfileResult {
+  registry: ProfilesRegistry;
+  settings: AppSettings;
+}
+
+export interface ProfileStats {
+  totalWorkouts: number;
+  workoutsThisWeek: number;
+  totalVolumeKg: number;
+  totalWorkingSets: number;
+  totalPrs: number;
+  totalRoutines: number;
+}
 
 // ============================================================
 // PORTABILITY & BACKUPS

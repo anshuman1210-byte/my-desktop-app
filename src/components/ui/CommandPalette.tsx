@@ -8,6 +8,7 @@ import {
   Ruler,
   Search,
   Settings,
+  User,
 } from "lucide-react";
 import { ipc } from "../../lib/ipc";
 
@@ -17,6 +18,7 @@ type NavKey =
   | "exercises"
   | "analytics"
   | "measurements"
+  | "profile"
   | "settings";
 
 interface PaletteItem {
@@ -107,6 +109,16 @@ export function CommandPalette({
         icon: Ruler,
         onSelect: () => {
           onNavigate("measurements");
+          onClose();
+        },
+      },
+      {
+        id: "nav-profile",
+        group: "Navigate",
+        label: "Athlete Profile & Local Profiles",
+        icon: User,
+        onSelect: () => {
+          onNavigate("profile");
           onClose();
         },
       },

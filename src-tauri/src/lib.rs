@@ -7,6 +7,7 @@ mod io;
 use tauri::Manager;
 
 use crate::db::Database;
+use crate::io::profiles::ProfilesStore;
 use crate::io::settings::SettingsStore;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -19,14 +20,21 @@ pub fn run() {
                 .app_data_dir()
                 .expect("failed to resolve Tauri app_data_dir");
 
-            let db_path = app_data_dir.join("ironlog.db");
-            let settings_path = app_data_dir.join("settings.json");
+            let profiles_store = ProfilesStore::load_or_create(&app_data_dir)
+                .expect("failed to load IronLog profiles.json");
+            let active_dir = profiles_store
+                .active_profile_dir()
+                .expect("failed to resolve active profile directory");
+
+            let db_path = active_dir.join("ironlog.db");
+            let settings_path = active_dir.join("settings.json");
 
             let database = Database::open(&db_path)
                 .expect("failed to initialize IronLog SQLite database");
             let settings_store = SettingsStore::load_or_create(&settings_path)
                 .expect("failed to load IronLog settings.json");
 
+            app.manage(profiles_store);
             app.manage(database);
             app.manage(settings_store);
             Ok(())
@@ -75,6 +83,12 @@ pub fn run() {
             commands::portability::export_full_json,
             commands::portability::import_full_json,
             commands::portability::import_csv,
+            commands::profiles::profile_list,
+            commands::profiles::profile_create,
+            commands::profiles::profile_update,
+            commands::profiles::profile_switch,
+            commands::profiles::profile_delete,
+            commands::profiles::profile_get_stats,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

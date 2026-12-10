@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Activity,
   BarChart3,
+  ChevronDown,
   ClipboardList,
   Database,
   Dumbbell,
@@ -11,6 +12,7 @@ import {
   Search,
   Settings,
   Timer,
+  User,
 } from "lucide-react";
 import { ipc } from "./lib/ipc";
 import { formatDuration } from "./lib/units";
@@ -22,6 +24,7 @@ import { RoutinesView } from "./features/routines/RoutinesView";
 import { LoggerView } from "./features/logger/LoggerView";
 import { AnalyticsView } from "./features/analytics/AnalyticsView";
 import { MeasurementsView } from "./features/measurements/MeasurementsView";
+import { ProfileView, initialsFor } from "./features/profiles/ProfileView";
 import { SettingsView } from "./features/settings/SettingsView";
 
 type NavKey =
@@ -30,6 +33,7 @@ type NavKey =
   | "exercises"
   | "analytics"
   | "measurements"
+  | "profile"
   | "settings";
 
 const NAV_ITEMS: { key: NavKey; label: string; icon: typeof Dumbbell }[] = [
@@ -38,6 +42,7 @@ const NAV_ITEMS: { key: NavKey; label: string; icon: typeof Dumbbell }[] = [
   { key: "exercises", label: "Exercises", icon: Dumbbell },
   { key: "analytics", label: "Analytics", icon: BarChart3 },
   { key: "measurements", label: "Measurements", icon: Ruler },
+  { key: "profile", label: "Profile", icon: User },
   { key: "settings", label: "Settings", icon: Settings },
 ];
 
@@ -45,6 +50,7 @@ export default function App() {
   const queryClient = useQueryClient();
   const [activeNav, setActiveNav] = useState<NavKey>("logger");
   const [showPalette, setShowPalette] = useState(false);
+  const [showProfileMenu, setShowProfileMenu] = useState(false);
   const hydrateSettings = useSettingsStore((s) => s.hydrate);
   const timerSoundEnabled = useSettingsStore(
     (s) => s.settings?.logger.timerSoundEnabled ?? true,
@@ -54,6 +60,11 @@ export default function App() {
   const bootstrapQuery = useQuery({
     queryKey: ["bootstrap"],
     queryFn: ipc.getBootstrapInfo,
+  });
+
+  const profilesQuery = useQuery({
+    queryKey: ["profiles"],
+    queryFn: ipc.listProfiles,
   });
 
   const activeWorkoutQuery = useQuery({
@@ -69,6 +80,17 @@ export default function App() {
     },
   });
 
+  const switchProfileMut = useMutation({
+    mutationFn: (profileId: string) => ipc.switchProfile(profileId),
+    onSuccess: (res) => {
+      timer.stop();
+      hydrateSettings(res.settings);
+      setShowProfileMenu(false);
+      queryClient.clear();
+      queryClient.invalidateQueries();
+    },
+  });
+
   useEffect(() => {
     if (bootstrapQuery.data?.settings) {
       hydrateSettings(bootstrapQuery.data.settings);
@@ -81,7 +103,6 @@ export default function App() {
     return () => window.clearInterval(id);
   }, [timer.isRunning, timer.tick, timerSoundEnabled]);
 
-  // Global Cmd/Ctrl + K Command Palette shortcut
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
@@ -94,6 +115,10 @@ export default function App() {
   }, []);
 
   const activeWorkout = activeWorkoutQuery.data;
+  const registry = profilesQuery.data;
+  const activeProfile = registry?.profiles.find(
+    (p) => p.id === registry.activeProfileId,
+  );
 
   return (
     <div className="flex h-screen overflow-hidden bg-slate-50 text-slate-900 dark:bg-[#0B0E14] dark:text-slate-100">
@@ -150,6 +175,79 @@ export default function App() {
           })}
         </nav>
 
+        {/* Active Profile Switcher */}
+        {activeProfile && registry && (
+          <div className="relative border-t border-slate-200 px-3 py-2.5 dark:border-slate-800/80">
+            <button
+              onClick={() => setShowProfileMenu((v) => !v)}
+              className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left transition hover:bg-slate-100 dark:hover:bg-slate-800/70"
+            >
+              <div className="flex min-w-0 items-center gap-2.5">
+                <div
+                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[11px] font-bold text-white"
+                  style={{ backgroundColor: activeProfile.avatarColor }}
+                >
+                  {initialsFor(activeProfile.name)}
+                </div>
+                <div className="min-w-0">
+                  <div className="truncate text-xs font-semibold text-slate-900 dark:text-slate-100">
+                    {activeProfile.name}
+                  </div>
+                  <div className="truncate text-[10px] capitalize text-slate-500">
+                    {activeProfile.trainingGoal.replace("_", " ")}
+                  </div>
+                </div>
+              </div>
+              <ChevronDown className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+            </button>
+
+            {showProfileMenu && (
+              <div className="absolute bottom-full left-3 right-3 z-30 mb-1.5 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl dark:border-slate-800 dark:bg-[#131822]">
+                <div className="max-h-48 overflow-y-auto p-1">
+                  {registry.profiles.map((p) => (
+                    <button
+                      key={p.id}
+                      onClick={() => {
+                        if (p.id === registry.activeProfileId) {
+                          setShowProfileMenu(false);
+                          setActiveNav("profile");
+                        } else {
+                          switchProfileMut.mutate(p.id);
+                        }
+                      }}
+                      className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-xs hover:bg-slate-100 dark:hover:bg-slate-800"
+                    >
+                      <span className="flex items-center gap-2">
+                        <span
+                          className="flex h-5 w-5 items-center justify-center rounded text-[9px] font-bold text-white"
+                          style={{ backgroundColor: p.avatarColor }}
+                        >
+                          {initialsFor(p.name)}
+                        </span>
+                        <span className="font-medium text-slate-900 dark:text-slate-100">
+                          {p.name}
+                        </span>
+                      </span>
+                      {p.id === registry.activeProfileId && (
+                        <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                      )}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  onClick={() => {
+                    setShowProfileMenu(false);
+                    setActiveNav("profile");
+                  }}
+                  className="w-full border-t border-slate-200 px-3 py-2 text-left text-[11px] font-medium text-blue-500 hover:bg-slate-50 dark:border-slate-800 dark:hover:bg-slate-800/50"
+                >
+                  Manage Profiles...
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
         {/* SQLite Status Footer */}
         <div className="border-t border-slate-200 px-4 py-3 dark:border-slate-800/80">
           <div className="flex items-center gap-2 text-xs">
@@ -183,6 +281,7 @@ export default function App() {
           {activeNav === "exercises" && <ExercisesView />}
           {activeNav === "analytics" && <AnalyticsView />}
           {activeNav === "measurements" && <MeasurementsView />}
+          {activeNav === "profile" && <ProfileView />}
           {activeNav === "settings" && <SettingsView bootstrap={bootstrapQuery.data} />}
         </main>
 

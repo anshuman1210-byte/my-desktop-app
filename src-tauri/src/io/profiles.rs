@@ -1,0 +1,242 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use chrono::Utc;
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::error::{AppError, AppResult};
+
+pub const DEFAULT_PROFILE_ID: &str = "default";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UserProfile {
+    pub id: String,
+    pub name: String,
+    pub avatar_color: String,
+    pub bio: String,
+    pub training_goal: String,    // "hypertrophy" | "strength" | "powerlifting" | "fat_loss" | "general"
+    pub experience_level: String, // "beginner" | "intermediate" | "advanced"
+    pub weekly_target_workouts: u32,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfilesRegistry {
+    pub active_profile_id: String,
+    pub profiles: Vec<UserProfile>,
+}
+
+pub struct ProfilesStore {
+    app_data_dir: PathBuf,
+    registry_path: PathBuf,
+    registry: Mutex<ProfilesRegistry>,
+}
+
+impl ProfilesStore {
+    pub fn load_or_create(app_data_dir: impl AsRef<Path>) -> AppResult<Self> {
+        let app_data_dir = app_data_dir.as_ref().to_path_buf();
+        fs::create_dir_all(&app_data_dir)?;
+        let registry_path = app_data_dir.join("profiles.json");
+
+        let registry = if registry_path.exists() {
+            let raw = fs::read_to_string(&registry_path)?;
+            let mut parsed = serde_json::from_str::<ProfilesRegistry>(&raw)
+                .unwrap_or_else(|_| Self::default_registry());
+            if parsed.profiles.is_empty() {
+                parsed = Self::default_registry();
+            }
+            if !parsed
+                .profiles
+                .iter()
+                .any(|p| p.id == parsed.active_profile_id)
+            {
+                parsed.active_profile_id = parsed.profiles[0].id.clone();
+            }
+            parsed
+        } else {
+            let defaults = Self::default_registry();
+            Self::write_atomic(&registry_path, &defaults)?;
+            defaults
+        };
+
+        Ok(Self {
+            app_data_dir,
+            registry_path,
+            registry: Mutex::new(registry),
+        })
+    }
+
+    fn default_registry() -> ProfilesRegistry {
+        ProfilesRegistry {
+            active_profile_id: DEFAULT_PROFILE_ID.to_string(),
+            profiles: vec![UserProfile {
+                id: DEFAULT_PROFILE_ID.to_string(),
+                name: "Athlete".to_string(),
+                avatar_color: "#2563EB".to_string(),
+                bio: "".to_string(),
+                training_goal: "hypertrophy".to_string(),
+                experience_level: "intermediate".to_string(),
+                weekly_target_workouts: 4,
+                created_at: Utc::now().to_rfc3339(),
+            }],
+        }
+    }
+
+    /// Resolves the storage directory for a given profile.
+    /// The `"default"` profile uses `$APPDATA` directly so existing data migrates seamlessly.
+    pub fn profile_dir(&self, profile_id: &str) -> PathBuf {
+        if profile_id == DEFAULT_PROFILE_ID {
+            self.app_data_dir.clone()
+        } else {
+            self.app_data_dir.join("profiles").join(profile_id)
+        }
+    }
+
+    pub fn active_profile_dir(&self) -> AppResult<PathBuf> {
+        let guard = self
+            .registry
+            .lock()
+            .map_err(|_| AppError::Internal("Profiles mutex poisoned".to_string()))?;
+        Ok(self.profile_dir(&guard.active_profile_id))
+    }
+
+    pub fn list(&self) -> AppResult<ProfilesRegistry> {
+        let guard = self
+            .registry
+            .lock()
+            .map_err(|_| AppError::Internal("Profiles mutex poisoned".to_string()))?;
+        Ok(guard.clone())
+    }
+
+    pub fn create(
+        &self,
+        name: String,
+        avatar_color: String,
+        bio: String,
+        training_goal: String,
+        experience_level: String,
+        weekly_target_workouts: u32,
+    ) -> AppResult<UserProfile> {
+        let trimmed = name.trim().to_string();
+        if trimmed.is_empty() {
+            return Err(AppError::Validation("Profile name is required".to_string()));
+        }
+
+        let profile = UserProfile {
+            id: Uuid::now_v7().to_string(),
+            name: trimmed,
+            avatar_color: if avatar_color.trim().is_empty() {
+                "#2563EB".to_string()
+            } else {
+                avatar_color
+            },
+            bio: bio.trim().to_string(),
+            training_goal,
+            experience_level,
+            weekly_target_workouts: weekly_target_workouts.clamp(1, 14),
+            created_at: Utc::now().to_rfc3339(),
+        };
+
+        let mut guard = self
+            .registry
+            .lock()
+            .map_err(|_| AppError::Internal("Profiles mutex poisoned".to_string()))?;
+        guard.profiles.push(profile.clone());
+        Self::write_atomic(&self.registry_path, &guard)?;
+        Ok(profile)
+    }
+
+    pub fn update(&self, updated: UserProfile) -> AppResult<UserProfile> {
+        let trimmed = updated.name.trim().to_string();
+        if trimmed.is_empty() {
+            return Err(AppError::Validation("Profile name is required".to_string()));
+        }
+
+        let mut guard = self
+            .registry
+            .lock()
+            .map_err(|_| AppError::Internal("Profiles mutex poisoned".to_string()))?;
+
+        let target = guard
+            .profiles
+            .iter_mut()
+            .find(|p| p.id == updated.id)
+            .ok_or_else(|| AppError::NotFound(format!("Profile {} not found", updated.id)))?;
+
+        target.name = trimmed;
+        target.avatar_color = updated.avatar_color;
+        target.bio = updated.bio.trim().to_string();
+        target.training_goal = updated.training_goal;
+        target.experience_level = updated.experience_level;
+        target.weekly_target_workouts = updated.weekly_target_workouts.clamp(1, 14);
+
+        let result = target.clone();
+        Self::write_atomic(&self.registry_path, &guard)?;
+        Ok(result)
+    }
+
+    pub fn set_active(&self, profile_id: &str) -> AppResult<PathBuf> {
+        let mut guard = self
+            .registry
+            .lock()
+            .map_err(|_| AppError::Internal("Profiles mutex poisoned".to_string()))?;
+
+        if !guard.profiles.iter().any(|p| p.id == profile_id) {
+            return Err(AppError::NotFound(format!("Profile {profile_id} not found")));
+        }
+
+        guard.active_profile_id = profile_id.to_string();
+        Self::write_atomic(&self.registry_path, &guard)?;
+        Ok(self.profile_dir(profile_id))
+    }
+
+    pub fn delete(&self, profile_id: &str) -> AppResult<Option<PathBuf>> {
+        let mut guard = self
+            .registry
+            .lock()
+            .map_err(|_| AppError::Internal("Profiles mutex poisoned".to_string()))?;
+
+        if guard.profiles.len() <= 1 {
+            return Err(AppError::Validation(
+                "Cannot delete the last remaining profile".to_string(),
+            ));
+        }
+
+        let idx = guard
+            .profiles
+            .iter()
+            .position(|p| p.id == profile_id)
+            .ok_or_else(|| AppError::NotFound(format!("Profile {profile_id} not found")))?;
+
+        guard.profiles.remove(idx);
+
+        // Remove isolated profile folder (never delete root $APPDATA if default)
+        if profile_id != DEFAULT_PROFILE_ID {
+            let dir = self.profile_dir(profile_id);
+            let _ = fs::remove_dir_all(dir);
+        }
+
+        let switched_dir = if guard.active_profile_id == profile_id {
+            let fallback_id = guard.profiles[0].id.clone();
+            guard.active_profile_id = fallback_id.clone();
+            Some(self.profile_dir(&fallback_id))
+        } else {
+            None
+        };
+
+        Self::write_atomic(&self.registry_path, &guard)?;
+        Ok(switched_dir)
+    }
+
+    fn write_atomic(path: &Path, registry: &ProfilesRegistry) -> AppResult<()> {
+        let tmp_path = path.with_extension("json.tmp");
+        let serialized = serde_json::to_string_pretty(registry)?;
+        fs::write(&tmp_path, serialized)?;
+        fs::rename(&tmp_path, path)?;
+        Ok(())
+    }
+}

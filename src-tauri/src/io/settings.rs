@@ -17,9 +17,9 @@ pub struct UnitsSettings {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AnalyticsSettings {
-    pub e1rm_formula: String,        // "epley" | "brzycki"
+    pub e1rm_formula: String,         // "epley" | "brzycki"
     pub secondary_muscle_factor: f64, // default 0.5
-    pub week_starts_on: String,      // "monday" | "sunday"
+    pub week_starts_on: String,       // "monday" | "sunday"
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -100,50 +100,70 @@ impl Default for AppSettings {
     }
 }
 
-pub struct SettingsStore {
+struct SettingsInner {
     path: PathBuf,
-    current: Mutex<AppSettings>,
+    current: AppSettings,
+}
+
+pub struct SettingsStore {
+    inner: Mutex<SettingsInner>,
 }
 
 impl SettingsStore {
     pub fn load_or_create(path: impl AsRef<Path>) -> AppResult<Self> {
         let path = path.as_ref().to_path_buf();
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-
-        let settings = if path.exists() {
-            let raw = fs::read_to_string(&path)?;
-            serde_json::from_str::<AppSettings>(&raw).unwrap_or_default()
-        } else {
-            let defaults = AppSettings::default();
-            Self::write_atomic(&path, &defaults)?;
-            defaults
-        };
-
+        let settings = Self::read_or_init(&path)?;
         Ok(Self {
-            path,
-            current: Mutex::new(settings),
+            inner: Mutex::new(SettingsInner {
+                path,
+                current: settings,
+            }),
         })
+    }
+
+    pub fn switch_to(&self, new_path: impl AsRef<Path>) -> AppResult<AppSettings> {
+        let new_path = new_path.as_ref().to_path_buf();
+        let next = Self::read_or_init(&new_path)?;
+        let mut guard = self
+            .inner
+            .lock()
+            .map_err(|_| AppError::Internal("Settings mutex poisoned".to_string()))?;
+        guard.path = new_path;
+        guard.current = next.clone();
+        Ok(next)
     }
 
     pub fn get(&self) -> AppResult<AppSettings> {
         let guard = self
-            .current
+            .inner
             .lock()
             .map_err(|_| AppError::Internal("Settings mutex poisoned".to_string()))?;
-        Ok(guard.clone())
+        Ok(guard.current.clone())
     }
 
     pub fn save(&self, next: AppSettings) -> AppResult<AppSettings> {
         Self::validate(&next)?;
         let mut guard = self
-            .current
+            .inner
             .lock()
             .map_err(|_| AppError::Internal("Settings mutex poisoned".to_string()))?;
-        Self::write_atomic(&self.path, &next)?;
-        *guard = next.clone();
+        Self::write_atomic(&guard.path, &next)?;
+        guard.current = next.clone();
         Ok(next)
+    }
+
+    fn read_or_init(path: &Path) -> AppResult<AppSettings> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        if path.exists() {
+            let raw = fs::read_to_string(path)?;
+            Ok(serde_json::from_str::<AppSettings>(&raw).unwrap_or_default())
+        } else {
+            let defaults = AppSettings::default();
+            Self::write_atomic(path, &defaults)?;
+            Ok(defaults)
+        }
     }
 
     fn validate(settings: &AppSettings) -> AppResult<()> {

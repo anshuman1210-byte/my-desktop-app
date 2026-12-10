@@ -1,0 +1,611 @@
+import { useEffect, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  Check,
+  Plus,
+  Save,
+  Trash2,
+  Trophy,
+  UserPlus,
+  Users,
+  X,
+} from "lucide-react";
+import { ipc, UserProfile } from "../../lib/ipc";
+import { formatVolume } from "../../lib/units";
+import { useSettingsStore } from "../../stores/useSettingsStore";
+import { useTimerStore } from "../../stores/useTimerStore";
+
+const AVATAR_COLORS = [
+  "#2563EB",
+  "#7C3AED",
+  "#059669",
+  "#D97706",
+  "#DC2626",
+  "#DB2777",
+  "#0891B2",
+  "#475569",
+];
+
+const GOALS: { value: UserProfile["trainingGoal"]; label: string }[] = [
+  { value: "hypertrophy", label: "Hypertrophy (Muscle Growth)" },
+  { value: "strength", label: "Strength" },
+  { value: "powerlifting", label: "Powerlifting" },
+  { value: "fat_loss", label: "Fat Loss & Conditioning" },
+  { value: "general", label: "General Fitness" },
+];
+
+const LEVELS: { value: UserProfile["experienceLevel"]; label: string }[] = [
+  { value: "beginner", label: "Beginner" },
+  { value: "intermediate", label: "Intermediate" },
+  { value: "advanced", label: "Advanced" },
+];
+
+export function initialsFor(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return "A";
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+}
+
+export function ProfileView() {
+  const queryClient = useQueryClient();
+  const unit = useSettingsStore((s) => s.settings?.units.weight ?? "kg");
+  const hydrateSettings = useSettingsStore((s) => s.hydrate);
+  const stopTimer = useTimerStore((s) => s.stop);
+
+  const [showCreateModal, setShowCreateModal] = useState(false);
+  const [savedBanner, setSavedBanner] = useState(false);
+
+  const profilesQuery = useQuery({
+    queryKey: ["profiles"],
+    queryFn: ipc.listProfiles,
+  });
+
+  const statsQuery = useQuery({
+    queryKey: ["profileStats"],
+    queryFn: ipc.getProfileStats,
+  });
+
+  const registry = profilesQuery.data;
+  const activeProfile = registry?.profiles.find(
+    (p) => p.id === registry.activeProfileId,
+  );
+
+  const [draft, setDraft] = useState<UserProfile | null>(null);
+
+  useEffect(() => {
+    if (activeProfile) {
+      setDraft(activeProfile);
+    }
+  }, [activeProfile]);
+
+  const handleProfileSwitched = (settings: Parameters<typeof hydrateSettings>[0]) => {
+    stopTimer();
+    hydrateSettings(settings);
+    queryClient.clear();
+    queryClient.invalidateQueries();
+  };
+
+  const updateMut = useMutation({
+    mutationFn: (profile: UserProfile) => ipc.updateProfile(profile),
+    onSuccess: (nextReg) => {
+      queryClient.setQueryData(["profiles"], nextReg);
+      setSavedBanner(true);
+      window.setTimeout(() => setSavedBanner(false), 2000);
+    },
+  });
+
+  const switchMut = useMutation({
+    mutationFn: (profileId: string) => ipc.switchProfile(profileId),
+    onSuccess: (res) => handleProfileSwitched(res.settings),
+  });
+
+  const deleteMut = useMutation({
+    mutationFn: (profileId: string) => ipc.deleteProfile(profileId),
+    onSuccess: (res) => handleProfileSwitched(res.settings),
+  });
+
+  if (!registry || !activeProfile || !draft) {
+    return <div className="text-sm text-slate-400">Loading athlete profile...</div>;
+  }
+
+  const stats = statsQuery.data;
+  const weeklyDone = stats?.workoutsThisWeek ?? 0;
+  const weeklyTarget = Math.max(1, activeProfile.weeklyTargetWorkouts);
+  const weeklyPct = Math.min(100, Math.round((weeklyDone / weeklyTarget) * 100));
+
+  return (
+    <div className="mx-auto max-w-4xl space-y-6 pb-10">
+      {/* Header */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight text-slate-900 dark:text-slate-100">
+            Athlete Profile
+          </h1>
+          <p className="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
+            Manage your training profile or switch between isolated local accounts.
+          </p>
+        </div>
+
+        <button
+          onClick={() => setShowCreateModal(true)}
+          className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-sm font-medium text-white shadow-sm hover:bg-blue-500"
+        >
+          <UserPlus className="h-4 w-4" />
+          New Profile
+        </button>
+      </div>
+
+      {/* Active Profile Summary Banner */}
+      <section className="rounded-2xl border border-slate-200 bg-white p-6 dark:border-slate-800/80 dark:bg-[#131822]">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-4">
+            <div
+              className="flex h-16 w-16 shrink-0 items-center justify-center rounded-2xl text-xl font-bold text-white shadow-md"
+              style={{ backgroundColor: activeProfile.avatarColor }}
+            >
+              {initialsFor(activeProfile.name)}
+            </div>
+            <div>
+              <div className="flex items-center gap-2">
+                <h2 className="text-xl font-bold text-slate-900 dark:text-slate-100">
+                  {activeProfile.name}
+                </h2>
+                <span className="rounded-full bg-blue-500/15 px-2.5 py-0.5 text-[11px] font-semibold capitalize text-blue-500">
+                  {activeProfile.experienceLevel}
+                </span>
+              </div>
+              <p className="mt-0.5 text-xs text-slate-500">
+                {activeProfile.bio || "No bio set yet · Goal: " + activeProfile.trainingGoal.replace("_", " ")}
+              </p>
+            </div>
+          </div>
+
+          {/* Weekly Target Ring / Bar */}
+          <div className="w-full sm:w-56">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-medium text-slate-600 dark:text-slate-300">
+                Weekly Goal
+              </span>
+              <span className="font-semibold text-blue-500">
+                {weeklyDone} / {weeklyTarget} workouts
+              </span>
+            </div>
+            <div className="mt-1.5 h-2.5 w-full overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
+              <div
+                className="h-full rounded-full bg-blue-600 transition-all"
+                style={{ width: `${weeklyPct}%` }}
+              />
+            </div>
+          </div>
+        </div>
+
+        {/* Lifetime Stats */}
+        <div className="mt-6 grid grid-cols-2 gap-3 sm:grid-cols-5">
+          <StatTile label="Workouts" value={String(stats?.totalWorkouts ?? 0)} />
+          <StatTile
+            label="Lifetime Volume"
+            value={formatVolume(stats?.totalVolumeKg ?? 0, unit)}
+          />
+          <StatTile label="Working Sets" value={String(stats?.totalWorkingSets ?? 0)} />
+          <StatTile
+            label="Active PRs"
+            value={String(stats?.totalPrs ?? 0)}
+            icon={<Trophy className="h-3.5 w-3.5 text-amber-500" />}
+          />
+          <StatTile label="Routines" value={String(stats?.totalRoutines ?? 0)} />
+        </div>
+      </section>
+
+      {/* Edit Active Profile */}
+      <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800/80 dark:bg-[#131822]">
+        <div className="flex items-center justify-between">
+          <h2 className="text-sm font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+            Profile Details
+          </h2>
+          {savedBanner && (
+            <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-500">
+              <Check className="h-3.5 w-3.5" />
+              Saved
+            </span>
+          )}
+        </div>
+
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            updateMut.mutate(draft);
+          }}
+          className="mt-4 space-y-4"
+        >
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div>
+              <label className="block text-xs font-medium text-slate-500">
+                Display Name
+              </label>
+              <input
+                type="text"
+                required
+                value={draft.name}
+                onChange={(e) => setDraft({ ...draft, name: e.target.value })}
+                className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-500">
+                Weekly Workout Target
+              </label>
+              <input
+                type="number"
+                min={1}
+                max={14}
+                value={draft.weeklyTargetWorkouts}
+                onChange={(e) =>
+                  setDraft({
+                    ...draft,
+                    weeklyTargetWorkouts: Math.max(1, Number(e.target.value) || 1),
+                  })
+                }
+                className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-500">
+                Primary Training Goal
+              </label>
+              <select
+                value={draft.trainingGoal}
+                onChange={(e) =>
+                  setDraft({
+                    ...draft,
+                    trainingGoal: e.target.value as UserProfile["trainingGoal"],
+                  })
+                }
+                className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
+              >
+                {GOALS.map((g) => (
+                  <option key={g.value} value={g.value}>
+                    {g.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-500">
+                Experience Level
+              </label>
+              <select
+                value={draft.experienceLevel}
+                onChange={(e) =>
+                  setDraft({
+                    ...draft,
+                    experienceLevel: e.target.value as UserProfile["experienceLevel"],
+                  })
+                }
+                className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
+              >
+                {LEVELS.map((l) => (
+                  <option key={l.value} value={l.value}>
+                    {l.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-500">Bio / Notes</label>
+            <input
+              type="text"
+              value={draft.bio}
+              onChange={(e) => setDraft({ ...draft, bio: e.target.value })}
+              placeholder="e.g. Focusing on upper-body hypertrophy & 120 kg bench"
+              className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-500">Avatar Color</label>
+            <div className="mt-2 flex flex-wrap gap-2">
+              {AVATAR_COLORS.map((hex) => (
+                <button
+                  key={hex}
+                  type="button"
+                  onClick={() => setDraft({ ...draft, avatarColor: hex })}
+                  className={`h-7 w-7 rounded-full transition ${
+                    draft.avatarColor === hex
+                      ? "ring-2 ring-white ring-offset-2 ring-offset-[#131822]"
+                      : "opacity-80 hover:opacity-100"
+                  }`}
+                  style={{ backgroundColor: hex }}
+                />
+              ))}
+            </div>
+          </div>
+
+          <div className="flex justify-end">
+            <button
+              type="submit"
+              disabled={updateMut.isPending}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-500 disabled:opacity-50"
+            >
+              <Save className="h-3.5 w-3.5" />
+              Save Profile
+            </button>
+          </div>
+        </form>
+      </section>
+
+      {/* Local Profiles Switcher */}
+      <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800/80 dark:bg-[#131822]">
+        <div className="flex items-center gap-2">
+          <Users className="h-4 w-4 text-blue-500" />
+          <h2 className="text-sm font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+            Local Profiles ({registry.profiles.length})
+          </h2>
+        </div>
+        <p className="mt-1 text-xs text-slate-500">
+          Each profile has its own isolated SQLite database, routines, PRs, body measurements, progress photos, and settings.
+        </p>
+
+        <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
+          {registry.profiles.map((p) => {
+            const isCurrent = p.id === registry.activeProfileId;
+            return (
+              <div
+                key={p.id}
+                className={`flex items-center justify-between rounded-xl border p-3.5 transition ${
+                  isCurrent
+                    ? "border-blue-500 bg-blue-500/5"
+                    : "border-slate-200 dark:border-slate-800"
+                }`}
+              >
+                <div className="flex items-center gap-3">
+                  <div
+                    className="flex h-10 w-10 items-center justify-center rounded-xl text-xs font-bold text-white"
+                    style={{ backgroundColor: p.avatarColor }}
+                  >
+                    {initialsFor(p.name)}
+                  </div>
+                  <div>
+                    <div className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
+                      {p.name}
+                      {isCurrent && (
+                        <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-500">
+                          Active
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[11px] capitalize text-slate-500">
+                      {p.trainingGoal.replace("_", " ")} · {p.weeklyTargetWorkouts}×/wk
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  {!isCurrent && (
+                    <button
+                      onClick={() => switchMut.mutate(p.id)}
+                      disabled={switchMut.isPending}
+                      className="rounded-lg bg-blue-600 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-blue-500"
+                    >
+                      Switch
+                    </button>
+                  )}
+                  {registry.profiles.length > 1 && (
+                    <button
+                      onClick={() => deleteMut.mutate(p.id)}
+                      title="Delete profile and its local data"
+                      className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-500/10 hover:text-rose-500"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
+      {showCreateModal && (
+        <CreateProfileModal
+          onClose={() => setShowCreateModal(false)}
+          onCreated={(settings) => {
+            setShowCreateModal(false);
+            handleProfileSwitched(settings);
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+function CreateProfileModal({
+  onClose,
+  onCreated,
+}: {
+  onClose: () => void;
+  onCreated: (settings: Parameters<ReturnType<typeof useSettingsStore.getState>["hydrate"]>[0]) => void;
+}) {
+  const [name, setName] = useState("");
+  const [bio, setBio] = useState("");
+  const [avatarColor, setAvatarColor] = useState(AVATAR_COLORS[1]);
+  const [trainingGoal, setTrainingGoal] =
+    useState<UserProfile["trainingGoal"]>("hypertrophy");
+  const [experienceLevel, setExperienceLevel] =
+    useState<UserProfile["experienceLevel"]>("intermediate");
+  const [weeklyTargetWorkouts, setWeeklyTargetWorkouts] = useState(4);
+
+  const createMut = useMutation({
+    mutationFn: () =>
+      ipc.createProfile({
+        name,
+        avatarColor,
+        bio,
+        trainingGoal,
+        experienceLevel,
+        weeklyTargetWorkouts,
+        switchImmediately: true,
+      }),
+    onSuccess: (res) => onCreated(res.settings),
+  });
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs">
+      <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-800 dark:bg-[#131822]">
+        <div className="flex items-center justify-between">
+          <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+            Create Local Profile
+          </h2>
+          <button
+            onClick={onClose}
+            className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+          >
+            <X className="h-5 w-5" />
+          </button>
+        </div>
+
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (name.trim()) createMut.mutate();
+          }}
+          className="mt-4 space-y-4"
+        >
+          <div>
+            <label className="block text-xs font-medium text-slate-500">Name</label>
+            <input
+              type="text"
+              autoFocus
+              required
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="e.g. Alex"
+              className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm dark:border-slate-700 dark:bg-[#0B0E14]"
+            />
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-slate-500">Goal</label>
+              <select
+                value={trainingGoal}
+                onChange={(e) =>
+                  setTrainingGoal(e.target.value as UserProfile["trainingGoal"])
+                }
+                className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs dark:border-slate-700 dark:bg-[#0B0E14]"
+              >
+                {GOALS.map((g) => (
+                  <option key={g.value} value={g.value}>
+                    {g.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-500">
+                Workouts / Week
+              </label>
+              <input
+                type="number"
+                min={1}
+                max={14}
+                value={weeklyTargetWorkouts}
+                onChange={(e) =>
+                  setWeeklyTargetWorkouts(Math.max(1, Number(e.target.value) || 1))
+                }
+                className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs dark:border-slate-700 dark:bg-[#0B0E14]"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-500">Level</label>
+            <select
+              value={experienceLevel}
+              onChange={(e) =>
+                setExperienceLevel(e.target.value as UserProfile["experienceLevel"])
+              }
+              className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs dark:border-slate-700 dark:bg-[#0B0E14]"
+            >
+              {LEVELS.map((l) => (
+                <option key={l.value} value={l.value}>
+                  {l.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-500">Bio (optional)</label>
+            <input
+              type="text"
+              value={bio}
+              onChange={(e) => setBio(e.target.value)}
+              placeholder="Training focus..."
+              className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs dark:border-slate-700 dark:bg-[#0B0E14]"
+            />
+          </div>
+
+          <div className="flex flex-wrap gap-2">
+            {AVATAR_COLORS.map((hex) => (
+              <button
+                key={hex}
+                type="button"
+                onClick={() => setAvatarColor(hex)}
+                className={`h-6 w-6 rounded-full ${
+                  avatarColor === hex
+                    ? "ring-2 ring-white ring-offset-2 ring-offset-[#131822]"
+                    : "opacity-80"
+                }`}
+                style={{ backgroundColor: hex }}
+              />
+            ))}
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-lg border border-slate-200 px-3.5 py-2 text-xs font-medium dark:border-slate-700"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={createMut.isPending}
+              className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-500"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              {createMut.isPending ? "Creating..." : "Create & Switch"}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+function StatTile({
+  label,
+  value,
+  icon,
+}: {
+  label: string;
+  value: string;
+  icon?: React.ReactNode;
+}) {
+  return (
+    <div className="rounded-xl border border-slate-100 bg-slate-50 p-3 dark:border-slate-800 dark:bg-[#0B0E14]">
+      <div className="flex items-center gap-1.5 text-base font-bold text-slate-900 dark:text-slate-100">
+        {icon}
+        {value}
+      </div>
+      <div className="mt-0.5 text-[11px] text-slate-500">{label}</div>
+    </div>
+  );
+}
