@@ -1,0 +1,462 @@
+import { useMemo, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import {
+  Area,
+  AreaChart,
+  Bar,
+  BarChart,
+  CartesianGrid,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from "recharts";
+import { Flame, TrendingUp, Trophy } from "lucide-react";
+import { ipc } from "../../lib/ipc";
+import { formatDuration, formatVolume, formatWeight, kgToLb } from "../../lib/units";
+import { useSettingsStore } from "../../stores/useSettingsStore";
+import { MuscleHeatmapSvg } from "./MuscleHeatmapSvg";
+
+const RANGES: { label: string; days: number | null }[] = [
+  { label: "7D", days: 7 },
+  { label: "30D", days: 30 },
+  { label: "90D", days: 90 },
+  { label: "1Y", days: 365 },
+  { label: "ALL", days: null },
+];
+
+type ProgressMetric = "bestE1rmKg" | "maxWeightKg" | "sessionVolumeKg" | "bestSetVolumeKg";
+
+export function AnalyticsView() {
+  const unit = useSettingsStore((s) => s.settings?.units.weight ?? "kg");
+  const [days, setDays] = useState<number | null>(90);
+  const [selectedExerciseId, setSelectedExerciseId] = useState<string>(
+    "ex-barbell-bench-press",
+  );
+  const [metric, setMetric] = useState<ProgressMetric>("bestE1rmKg");
+  const [prCurrentOnly, setPrCurrentOnly] = useState(true);
+
+  const overviewQuery = useQuery({
+    queryKey: ["analyticsOverview", days],
+    queryFn: () => ipc.getAnalyticsOverview(days),
+  });
+
+  const muscleQuery = useQuery({
+    queryKey: ["analyticsMuscles", days],
+    queryFn: () => ipc.getMuscleVolume(days),
+  });
+
+  const exercisesQuery = useQuery({
+    queryKey: ["exercises", "", "", ""],
+    queryFn: () => ipc.searchExercises({}),
+  });
+
+  const progressQuery = useQuery({
+    queryKey: ["analyticsExerciseProgress", selectedExerciseId, days],
+    queryFn: () => ipc.getExerciseProgress(selectedExerciseId, days),
+    enabled: !!selectedExerciseId,
+  });
+
+  const prQuery = useQuery({
+    queryKey: ["analyticsPrLedger", prCurrentOnly],
+    queryFn: () => ipc.getPrLedger({ currentOnly: prCurrentOnly, limit: 100 }),
+  });
+
+  const overview = overviewQuery.data;
+  const muscles = muscleQuery.data ?? [];
+
+  const convertVal = (kg: number) => (unit === "lb" ? kgToLb(kg) : Math.round(kg * 10) / 10);
+
+  const weeklyChartData = useMemo(
+    () =>
+      (overview?.weeklyVolume ?? []).map((w) => ({
+        week: w.weekStart.slice(5),
+        volume: Math.round(convertVal(w.volumeKg)),
+        sets: w.workingSets,
+        workouts: w.workouts,
+      })),
+    [overview, unit],
+  );
+
+  const exerciseChartData = useMemo(
+    () =>
+      (progressQuery.data?.points ?? []).map((p) => ({
+        date: p.date.slice(5),
+        value: convertVal(p[metric]),
+        title: p.workoutTitle,
+      })),
+    [progressQuery.data, metric, unit],
+  );
+
+  // Build last 112 days (16 weeks) grid for consistency heatmap
+  const calendarDays = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const d of overview?.consistencyDays ?? []) {
+      map.set(d.date, d.workouts);
+    }
+    const today = new Date();
+    const cells: { date: string; count: number }[] = [];
+    for (let i = 111; i >= 0; i--) {
+      const dt = new Date(today);
+      dt.setDate(today.getDate() - i);
+      const iso = dt.toISOString().slice(0, 10);
+      cells.push({ date: iso, count: map.get(iso) ?? 0 });
+    }
+    return cells;
+  }, [overview]);
+
+  const activeMuscles = muscles.filter((m) => m.effectiveSets > 0);
+  const maxMuscleSets = Math.max(1, ...activeMuscles.map((m) => m.effectiveSets));
+
+  return (
+    <div className="mx-auto max-w-6xl space-y-6 pb-10">
+      {/* Header + Timeframe Selector */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight text-slate-900 dark:text-slate-100">
+            Analytics & Progress
+          </h1>
+          <p className="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
+            Real-time SQLite aggregations for strength curves, fractional muscle volume, and PRs.
+          </p>
+        </div>
+
+        <div className="flex rounded-lg border border-slate-200 bg-white p-1 dark:border-slate-800 dark:bg-[#131822]">
+          {RANGES.map((r) => (
+            <button
+              key={r.label}
+              onClick={() => setDays(r.days)}
+              className={`rounded-md px-3 py-1 text-xs font-semibold transition ${
+                days === r.days
+                  ? "bg-blue-600 text-white"
+                  : "text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200"
+              }`}
+            >
+              {r.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* KPI Row */}
+      <div className="grid grid-cols-2 gap-4 lg:grid-cols-5">
+        <KpiCard label="Workouts" value={String(overview?.totalWorkouts ?? 0)} />
+        <KpiCard
+          label="Total Volume"
+          value={formatVolume(overview?.totalVolumeKg ?? 0, unit)}
+        />
+        <KpiCard label="Working Sets" value={String(overview?.totalWorkingSets ?? 0)} />
+        <KpiCard
+          label="Avg Duration"
+          value={formatDuration(overview?.avgDurationSeconds ?? 0)}
+        />
+        <KpiCard
+          label="Weekly Streak"
+          value={`${overview?.currentStreakWeeks ?? 0} wk`}
+          accent
+        />
+      </div>
+
+      {/* Weekly Volume + Consistency Heatmap */}
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+        <section className="rounded-xl border border-slate-200 bg-white p-5 lg:col-span-7 dark:border-slate-800/80 dark:bg-[#131822]">
+          <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+            Weekly Training Volume ({unit})
+          </h2>
+          <div className="mt-4 h-56">
+            {weeklyChartData.length === 0 ? (
+              <EmptyChartState message="Complete a workout to populate weekly volume." />
+            ) : (
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={weeklyChartData}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#1E293B" vertical={false} />
+                  <XAxis dataKey="week" stroke="#64748B" fontSize={11} />
+                  <YAxis stroke="#64748B" fontSize={11} />
+                  <Tooltip
+                    contentStyle={{
+                      backgroundColor: "#0F172A",
+                      borderColor: "#1E293B",
+                      borderRadius: "0.5rem",
+                      fontSize: "12px",
+                    }}
+                  />
+                  <Bar dataKey="volume" name={`Volume (${unit})`} fill="#2563EB" radius={[4, 4, 0, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            )}
+          </div>
+        </section>
+
+        <section className="rounded-xl border border-slate-200 bg-white p-5 lg:col-span-5 dark:border-slate-800/80 dark:bg-[#131822]">
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              16-Week Consistency
+            </h2>
+            <span className="inline-flex items-center gap-1 text-xs font-medium text-amber-500">
+              <Flame className="h-3.5 w-3.5" />
+              {overview?.currentStreakWeeks ?? 0}w streak
+            </span>
+          </div>
+          <div className="mt-4 grid grid-flow-col grid-rows-7 gap-1.5">
+            {calendarDays.map((cell) => (
+              <div
+                key={cell.date}
+                title={`${cell.date}: ${cell.count} workout${cell.count === 1 ? "" : "s"}`}
+                className={`h-4 w-full rounded-[3px] transition ${
+                  cell.count === 0
+                    ? "bg-slate-100 dark:bg-slate-800/80"
+                    : cell.count === 1
+                      ? "bg-emerald-500/80"
+                      : "bg-emerald-400"
+                }`}
+              />
+            ))}
+          </div>
+          <p className="mt-4 text-[11px] text-slate-500">
+            Each square represents one day over the past 16 weeks.
+          </p>
+        </section>
+      </div>
+
+      {/* Muscle Distribution Heatmap + Breakdown */}
+      <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800/80 dark:bg-[#131822]">
+        <div className="flex items-center justify-between">
+          <div>
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              Muscle Group Volume (Fractional Effective Sets)
+            </h2>
+            <p className="text-xs text-slate-500">
+              Primary muscles count as 1.0 set; secondary synergists count as 0.5 set (warm-ups excluded).
+            </p>
+          </div>
+        </div>
+
+        <div className="mt-5 grid grid-cols-1 gap-6 lg:grid-cols-12">
+          <div className="lg:col-span-5">
+            <MuscleHeatmapSvg muscles={muscles} />
+          </div>
+
+          <div className="space-y-2.5 lg:col-span-7">
+            {activeMuscles.length === 0 ? (
+              <EmptyChartState message="Log completed working sets to see muscle group distribution." />
+            ) : (
+              activeMuscles.slice(0, 12).map((m) => (
+                <div key={m.muscleId} className="space-y-1">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-medium text-slate-800 dark:text-slate-200">
+                      {m.muscleName}
+                    </span>
+                    <span className="text-slate-500">
+                      <strong className="text-slate-900 dark:text-slate-100">
+                        {m.effectiveSets}
+                      </strong>{" "}
+                      sets · {formatVolume(m.totalVolumeKg, unit)}
+                    </span>
+                  </div>
+                  <div className="h-2 w-full overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
+                    <div
+                      className="h-full rounded-full bg-blue-600 transition-all"
+                      style={{ width: `${(m.effectiveSets / maxMuscleSets) * 100}%` }}
+                    />
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      </section>
+
+      {/* Exercise Progression Deep-Dive */}
+      <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800/80 dark:bg-[#131822]">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <TrendingUp className="h-4 w-4 text-blue-500" />
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              Exercise Progression
+            </h2>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={selectedExerciseId}
+              onChange={(e) => setSelectedExerciseId(e.target.value)}
+              className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-900 dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
+            >
+              {(exercisesQuery.data ?? []).map((ex) => (
+                <option key={ex.id} value={ex.id}>
+                  {ex.name}
+                </option>
+              ))}
+            </select>
+
+            <select
+              value={metric}
+              onChange={(e) => setMetric(e.target.value as ProgressMetric)}
+              className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-900 dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
+            >
+              <option value="bestE1rmKg">Estimated 1RM ({unit})</option>
+              <option value="maxWeightKg">Max Weight ({unit})</option>
+              <option value="sessionVolumeKg">Session Volume ({unit})</option>
+              <option value="bestSetVolumeKg">Best Set Volume ({unit})</option>
+            </select>
+          </div>
+        </div>
+
+        {progressQuery.data && progressQuery.data.totalSessions > 0 && (
+          <div className="mt-3 flex flex-wrap gap-4 text-xs text-slate-500">
+            <span>
+              All-time Best e1RM:{" "}
+              <strong className="text-slate-900 dark:text-slate-100">
+                {formatWeight(progressQuery.data.allTimeBestE1rmKg, unit)}
+              </strong>
+            </span>
+            <span>
+              Max Weight:{" "}
+              <strong className="text-slate-900 dark:text-slate-100">
+                {formatWeight(progressQuery.data.allTimeMaxWeightKg, unit)}
+              </strong>
+            </span>
+            <span>Sessions Logged: {progressQuery.data.totalSessions}</span>
+          </div>
+        )}
+
+        <div className="mt-4 h-60">
+          {exerciseChartData.length === 0 ? (
+            <EmptyChartState message="No completed sessions for this exercise in the selected timeframe." />
+          ) : (
+            <ResponsiveContainer width="100%" height="100%">
+              <AreaChart data={exerciseChartData}>
+                <defs>
+                  <linearGradient id="e1rmGrad" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="5%" stopColor="#2563EB" stopOpacity={0.35} />
+                    <stop offset="95%" stopColor="#2563EB" stopOpacity={0} />
+                  </linearGradient>
+                </defs>
+                <CartesianGrid strokeDasharray="3 3" stroke="#1E293B" vertical={false} />
+                <XAxis dataKey="date" stroke="#64748B" fontSize={11} />
+                <YAxis stroke="#64748B" fontSize={11} />
+                <Tooltip
+                  contentStyle={{
+                    backgroundColor: "#0F172A",
+                    borderColor: "#1E293B",
+                    borderRadius: "0.5rem",
+                    fontSize: "12px",
+                  }}
+                />
+                <Area
+                  type="monotone"
+                  dataKey="value"
+                  name={unit}
+                  stroke="#3B82F6"
+                  strokeWidth={2}
+                  fill="url(#e1rmGrad)"
+                />
+              </AreaChart>
+            </ResponsiveContainer>
+          )}
+        </div>
+      </section>
+
+      {/* Personal Records Ledger */}
+      <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800/80 dark:bg-[#131822]">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <Trophy className="h-4 w-4 text-amber-500" />
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              Personal Records Ledger
+            </h2>
+          </div>
+          <label className="flex items-center gap-2 text-xs text-slate-500">
+            <input
+              type="checkbox"
+              checked={prCurrentOnly}
+              onChange={(e) => setPrCurrentOnly(e.target.checked)}
+              className="rounded border-slate-300"
+            />
+            Current records only
+          </label>
+        </div>
+
+        {(prQuery.data ?? []).length === 0 ? (
+          <p className="mt-4 text-center text-xs text-slate-500">
+            Complete workouts to start building your Personal Records ledger.
+          </p>
+        ) : (
+          <div className="mt-4 overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="border-b border-slate-200 text-[11px] uppercase text-slate-500 dark:border-slate-800">
+                <tr>
+                  <th className="py-2 pr-3">Exercise</th>
+                  <th className="py-2 pr-3">Record</th>
+                  <th className="py-2 pr-3">Value</th>
+                  <th className="py-2 pr-3">Previous</th>
+                  <th className="py-2">Date</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+                {(prQuery.data ?? []).map((pr) => (
+                  <tr key={pr.id}>
+                    <td className="py-2.5 pr-3 font-medium text-slate-900 dark:text-slate-100">
+                      {pr.exerciseName}
+                    </td>
+                    <td className="py-2.5 pr-3 capitalize text-slate-500">
+                      {pr.recordType.replace(/_/g, " ")}
+                    </td>
+                    <td className="py-2.5 pr-3 font-semibold text-amber-500">
+                      {pr.recordType === "max_reps"
+                        ? `${pr.value} reps`
+                        : formatWeight(pr.value, unit)}
+                    </td>
+                    <td className="py-2.5 pr-3 text-slate-400">
+                      {pr.previousValue !== null
+                        ? pr.recordType === "max_reps"
+                          ? `${pr.previousValue} reps`
+                          : formatWeight(pr.previousValue, unit)
+                        : "—"}
+                    </td>
+                    <td className="py-2.5 text-slate-500">
+                      {new Date(pr.achievedAt).toLocaleDateString()}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}
+
+function KpiCard({
+  label,
+  value,
+  accent,
+}: {
+  label: string;
+  value: string;
+  accent?: boolean;
+}) {
+  return (
+    <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800/80 dark:bg-[#131822]">
+      <div className="text-[11px] font-medium uppercase tracking-wider text-slate-500">
+        {label}
+      </div>
+      <div
+        className={`mt-1 text-xl font-bold ${
+          accent ? "text-amber-500" : "text-slate-900 dark:text-slate-100"
+        }`}
+      >
+        {value}
+      </div>
+    </div>
+  );
+}
+
+function EmptyChartState({ message }: { message: string }) {
+  return (
+    <div className="flex h-full min-h-40 items-center justify-center rounded-lg border border-dashed border-slate-200 text-xs text-slate-500 dark:border-slate-800">
+      {message}
+    </div>
+  );
+}

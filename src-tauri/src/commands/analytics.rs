@@ -1,0 +1,471 @@
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use chrono::{DateTime, Datelike, Duration, NaiveDate, Utc};
+use rusqlite::params;
+use serde::Serialize;
+use tauri::State;
+
+use crate::db::Database;
+use crate::domain::pr_engine::round2;
+use crate::error::AppResult;
+use crate::io::settings::SettingsStore;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WeeklyVolumePoint {
+    pub week_start: String,
+    pub volume_kg: f64,
+    pub working_sets: i64,
+    pub workouts: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConsistencyDayPoint {
+    pub date: String,
+    pub workouts: i64,
+    pub volume_kg: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnalyticsOverviewDto {
+    pub total_workouts: i64,
+    pub total_volume_kg: f64,
+    pub total_working_sets: i64,
+    pub total_duration_seconds: i64,
+    pub avg_duration_seconds: i64,
+    pub current_streak_weeks: i64,
+    pub weekly_volume: Vec<WeeklyVolumePoint>,
+    pub consistency_days: Vec<ConsistencyDayPoint>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MuscleVolumeDto {
+    pub muscle_id: String,
+    pub muscle_name: String,
+    pub region: String,
+    pub body_side: String,
+    pub effective_sets: f64,
+    pub primary_sets: i64,
+    pub secondary_sets: i64,
+    pub total_volume_kg: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExerciseProgressPoint {
+    pub date: String,
+    pub workout_id: String,
+    pub workout_title: String,
+    pub best_e1rm_kg: f64,
+    pub max_weight_kg: f64,
+    pub best_set_volume_kg: f64,
+    pub session_volume_kg: f64,
+    pub total_reps: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExerciseProgressDto {
+    pub exercise_id: String,
+    pub total_sessions: i64,
+    pub all_time_best_e1rm_kg: f64,
+    pub all_time_max_weight_kg: f64,
+    pub points: Vec<ExerciseProgressPoint>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrLedgerItemDto {
+    pub id: String,
+    pub exercise_id: String,
+    pub exercise_name: String,
+    pub workout_id: String,
+    pub workout_title: String,
+    pub record_type: String,
+    pub value: f64,
+    pub previous_value: Option<f64>,
+    pub achieved_at: String,
+    pub is_current: bool,
+}
+
+fn cutoff_iso(days: Option<i64>) -> Option<String> {
+    match days {
+        Some(d) if d > 0 => Some((Utc::now() - Duration::days(d)).to_rfc3339()),
+        _ => None,
+    }
+}
+
+fn week_start_monday(date: NaiveDate) -> NaiveDate {
+    let offset = date.weekday().num_days_from_monday() as i64;
+    date - Duration::days(offset)
+}
+
+#[tauri::command]
+pub fn analytics_overview(
+    db: State<'_, Database>,
+    days: Option<i64>,
+) -> AppResult<AnalyticsOverviewDto> {
+    let cutoff = cutoff_iso(days);
+
+    db.with_conn(|conn| {
+        let mut stmt = conn.prepare(
+            "SELECT started_at, COALESCE(duration_seconds, 0), total_volume_kg, total_working_sets
+             FROM workouts
+             WHERE status = 'completed'
+             ORDER BY started_at ASC",
+        )?;
+
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, f64>(2)?,
+                r.get::<_, i64>(3)?,
+            ))
+        })?;
+
+        let mut total_workouts = 0_i64;
+        let mut total_volume_kg = 0.0_f64;
+        let mut total_working_sets = 0_i64;
+        let mut total_duration_seconds = 0_i64;
+
+        let mut weekly_map: BTreeMap<String, (f64, i64, i64)> = BTreeMap::new();
+        let mut day_map: BTreeMap<String, (i64, f64)> = BTreeMap::new();
+        let mut active_weeks: HashSet<NaiveDate> = HashSet::new();
+
+        for r in rows {
+            let (started_at, dur, vol, sets) = r?;
+            if let Ok(dt) = DateTime::parse_from_rfc3339(&started_at) {
+                let d = dt.date_naive();
+                let wk = week_start_monday(d);
+                active_weeks.insert(wk);
+
+                // Consistency map always covers recent 180 days regardless of chart range
+                let day_key = d.format("%Y-%m-%d").to_string();
+                let d_entry = day_map.entry(day_key).or_insert((0, 0.0));
+                d_entry.0 += 1;
+                d_entry.1 = round2(d_entry.1 + vol);
+
+                if let Some(ref cut) = cutoff {
+                    if &started_at < cut {
+                        continue;
+                    }
+                }
+
+                total_workouts += 1;
+                total_volume_kg += vol;
+                total_working_sets += sets;
+                total_duration_seconds += dur;
+
+                let wk_key = wk.format("%Y-%m-%d").to_string();
+                let w_entry = weekly_map.entry(wk_key).or_insert((0.0, 0, 0));
+                w_entry.0 = round2(w_entry.0 + vol);
+                w_entry.1 += sets;
+                w_entry.2 += 1;
+            }
+        }
+
+        // Compute current weekly training streak (consecutive weeks with >=1 workout)
+        let today = Utc::now().date_naive();
+        let mut cursor_week = week_start_monday(today);
+        if !active_weeks.contains(&cursor_week) {
+            cursor_week -= Duration::days(7);
+        }
+        let mut current_streak_weeks = 0_i64;
+        while active_weeks.contains(&cursor_week) {
+            current_streak_weeks += 1;
+            cursor_week -= Duration::days(7);
+        }
+
+        let avg_duration_seconds = if total_workouts > 0 {
+            total_duration_seconds / total_workouts
+        } else {
+            0
+        };
+
+        let weekly_volume = weekly_map
+            .into_iter()
+            .map(|(week_start, (volume_kg, working_sets, workouts))| WeeklyVolumePoint {
+                week_start,
+                volume_kg,
+                working_sets,
+                workouts,
+            })
+            .collect();
+
+        let consistency_days = day_map
+            .into_iter()
+            .map(|(date, (workouts, volume_kg))| ConsistencyDayPoint {
+                date,
+                workouts,
+                volume_kg,
+            })
+            .collect();
+
+        Ok(AnalyticsOverviewDto {
+            total_workouts,
+            total_volume_kg: round2(total_volume_kg),
+            total_working_sets,
+            total_duration_seconds,
+            avg_duration_seconds,
+            current_streak_weeks,
+            weekly_volume,
+            consistency_days,
+        })
+    })
+}
+
+#[tauri::command]
+pub fn analytics_muscle_volume(
+    db: State<'_, Database>,
+    settings_store: State<'_, SettingsStore>,
+    days: Option<i64>,
+) -> AppResult<Vec<MuscleVolumeDto>> {
+    let settings = settings_store.get()?;
+    let secondary_factor = settings.analytics.secondary_muscle_factor.clamp(0.0, 1.0);
+    let cutoff = cutoff_iso(days);
+
+    db.with_conn(|conn| {
+        let mut muscles: HashMap<String, MuscleVolumeDto> = HashMap::new();
+        {
+            let mut stmt =
+                conn.prepare("SELECT id, name, region, body_side FROM muscle_groups")?;
+            let rows = stmt.query_map([], |r| {
+                Ok(MuscleVolumeDto {
+                    muscle_id: r.get(0)?,
+                    muscle_name: r.get(1)?,
+                    region: r.get(2)?,
+                    body_side: r.get(3)?,
+                    effective_sets: 0.0,
+                    primary_sets: 0,
+                    secondary_sets: 0,
+                    total_volume_kg: 0.0,
+                })
+            })?;
+            for row in rows {
+                let m = row?;
+                muscles.insert(m.muscle_id.clone(), m);
+            }
+        }
+
+        let sql = if cutoff.is_some() {
+            "SELECT em.muscle_group_id, em.role, COALESCE(ws.set_volume_kg, 0)
+             FROM workout_sets ws
+             JOIN workout_exercises we ON ws.workout_exercise_id = we.id
+             JOIN workouts w ON we.workout_id = w.id
+             JOIN exercise_muscles em ON em.exercise_id = we.exercise_id
+             WHERE w.status = 'completed'
+               AND ws.is_completed = 1
+               AND ws.set_type != 'warmup'
+               AND w.started_at >= ?1"
+        } else {
+            "SELECT em.muscle_group_id, em.role, COALESCE(ws.set_volume_kg, 0)
+             FROM workout_sets ws
+             JOIN workout_exercises we ON ws.workout_exercise_id = we.id
+             JOIN workouts w ON we.workout_id = w.id
+             JOIN exercise_muscles em ON em.exercise_id = we.exercise_id
+             WHERE w.status = 'completed'
+               AND ws.is_completed = 1
+               AND ws.set_type != 'warmup'"
+        };
+
+        let mut stmt = conn.prepare(sql)?;
+        let mut accumulate = |mg_id: String, role: String, vol: f64| {
+            if let Some(entry) = muscles.get_mut(&mg_id) {
+                if role == "primary" {
+                    entry.primary_sets += 1;
+                    entry.effective_sets += 1.0;
+                    entry.total_volume_kg += vol;
+                } else {
+                    entry.secondary_sets += 1;
+                    entry.effective_sets += secondary_factor;
+                    entry.total_volume_kg += vol * secondary_factor;
+                }
+            }
+        };
+
+        if let Some(ref cut) = cutoff {
+            let rows = stmt.query_map(params![cut], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, f64>(2)?,
+                ))
+            })?;
+            for r in rows {
+                let (mg_id, role, vol) = r?;
+                accumulate(mg_id, role, vol);
+            }
+        } else {
+            let rows = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, f64>(2)?,
+                ))
+            })?;
+            for r in rows {
+                let (mg_id, role, vol) = r?;
+                accumulate(mg_id, role, vol);
+            }
+        }
+
+        let mut out: Vec<MuscleVolumeDto> = muscles
+            .into_values()
+            .map(|mut m| {
+                m.effective_sets = round2(m.effective_sets);
+                m.total_volume_kg = round2(m.total_volume_kg);
+                m
+            })
+            .collect();
+
+        out.sort_by(|a, b| {
+            b.effective_sets
+                .partial_cmp(&a.effective_sets)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.muscle_name.cmp(&b.muscle_name))
+        });
+
+        Ok(out)
+    })
+}
+
+#[tauri::command]
+pub fn analytics_exercise_progress(
+    db: State<'_, Database>,
+    exercise_id: String,
+    days: Option<i64>,
+) -> AppResult<ExerciseProgressDto> {
+    let cutoff = cutoff_iso(days);
+
+    db.with_conn(|conn| {
+        let mut stmt = conn.prepare(
+            "SELECT w.id, w.title, w.started_at,
+                    COALESCE(MAX(CASE WHEN COALESCE(ws.reps, 0) <= 15 THEN COALESCE(ws.e1rm_kg, 0) ELSE 0 END), 0),
+                    COALESCE(MAX(COALESCE(ws.effective_weight_kg, 0)), 0),
+                    COALESCE(MAX(COALESCE(ws.set_volume_kg, 0)), 0),
+                    COALESCE(SUM(COALESCE(ws.set_volume_kg, 0)), 0),
+                    COALESCE(SUM(COALESCE(ws.reps, 0)), 0)
+             FROM workout_sets ws
+             JOIN workout_exercises we ON ws.workout_exercise_id = we.id
+             JOIN workouts w ON we.workout_id = w.id
+             WHERE we.exercise_id = ?1
+               AND w.status = 'completed'
+               AND ws.is_completed = 1
+               AND ws.set_type != 'warmup'
+             GROUP BY w.id
+             ORDER BY w.started_at ASC",
+        )?;
+
+        let rows = stmt.query_map(params![exercise_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                round2(r.get::<_, f64>(3)?),
+                round2(r.get::<_, f64>(4)?),
+                round2(r.get::<_, f64>(5)?),
+                round2(r.get::<_, f64>(6)?),
+                r.get::<_, i64>(7)?,
+            ))
+        })?;
+
+        let mut all_time_best_e1rm_kg = 0.0_f64;
+        let mut all_time_max_weight_kg = 0.0_f64;
+        let mut total_sessions = 0_i64;
+        let mut points = Vec::new();
+
+        for row in rows {
+            let (w_id, w_title, started_at, best_e1rm, max_w, best_sv, sess_vol, reps) = row?;
+            total_sessions += 1;
+            if best_e1rm > all_time_best_e1rm_kg {
+                all_time_best_e1rm_kg = best_e1rm;
+            }
+            if max_w > all_time_max_weight_kg {
+                all_time_max_weight_kg = max_w;
+            }
+
+            if let Some(ref cut) = cutoff {
+                if &started_at < cut {
+                    continue;
+                }
+            }
+
+            let date = DateTime::parse_from_rfc3339(&started_at)
+                .map(|dt| dt.format("%Y-%m-%d").to_string())
+                .unwrap_or(started_at);
+
+            points.push(ExerciseProgressPoint {
+                date,
+                workout_id: w_id,
+                workout_title: w_title,
+                best_e1rm_kg: best_e1rm,
+                max_weight_kg: max_w,
+                best_set_volume_kg: best_sv,
+                session_volume_kg: sess_vol,
+                total_reps: reps,
+            });
+        }
+
+        Ok(ExerciseProgressDto {
+            exercise_id,
+            total_sessions,
+            all_time_best_e1rm_kg,
+            all_time_max_weight_kg,
+            points,
+        })
+    })
+}
+
+#[tauri::command]
+pub fn analytics_pr_ledger(
+    db: State<'_, Database>,
+    exercise_id: Option<String>,
+    current_only: Option<bool>,
+    limit: Option<i64>,
+) -> AppResult<Vec<PrLedgerItemDto>> {
+    let lim = limit.unwrap_or(100).clamp(1, 500);
+    let only_curr = current_only.unwrap_or(true);
+    let ex_filter = exercise_id.filter(|s| !s.trim().is_empty());
+
+    db.with_conn(|conn| {
+        let mut stmt = conn.prepare(
+            "SELECT pr.id, pr.exercise_id, e.name, pr.workout_id, w.title,
+                    pr.record_type, pr.value, pr.previous_value, pr.achieved_at, pr.is_current
+             FROM personal_records pr
+             JOIN exercises e ON e.id = pr.exercise_id
+             JOIN workouts w ON w.id = pr.workout_id
+             WHERE (?1 IS NULL OR pr.exercise_id = ?1)
+               AND (?2 = 0 OR pr.is_current = 1)
+             ORDER BY pr.achieved_at DESC
+             LIMIT ?3",
+        )?;
+
+        let rows = stmt.query_map(
+            params![ex_filter, if only_curr { 1 } else { 0 }, lim],
+            |r| {
+                Ok(PrLedgerItemDto {
+                    id: r.get(0)?,
+                    exercise_id: r.get(1)?,
+                    exercise_name: r.get(2)?,
+                    workout_id: r.get(3)?,
+                    workout_title: r.get(4)?,
+                    record_type: r.get(5)?,
+                    value: r.get(6)?,
+                    previous_value: r.get(7)?,
+                    achieved_at: r.get(8)?,
+                    is_current: r.get::<_, i64>(9)? != 0,
+                })
+            },
+        )?;
+
+        let mut items = Vec::new();
+        for r in rows {
+            items.push(r?);
+        }
+        Ok(items)
+    })
+}

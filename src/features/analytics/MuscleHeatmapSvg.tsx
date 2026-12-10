@@ -1,0 +1,129 @@
+import { useMemo, useState } from "react";
+import { MuscleVolume } from "../../lib/ipc";
+
+function heatColor(sets: number, maxSets: number): string {
+  if (sets <= 0 || maxSets <= 0) return "#1E293B";
+  const ratio = sets / maxSets;
+  if (ratio >= 0.75) return "#2563EB"; // High focus - electric blue
+  if (ratio >= 0.45) return "#3B82F6"; // Medium-high
+  if (ratio >= 0.2) return "#60A5FA"; // Moderate
+  return "#1D4ED8"; // Light activation
+}
+
+export function MuscleHeatmapSvg({ muscles }: { muscles: MuscleVolume[] }) {
+  const [hovered, setHovered] = useState<MuscleVolume | null>(null);
+
+  const byId = useMemo(() => {
+    const m = new Map<string, MuscleVolume>();
+    for (const item of muscles) m.set(item.muscleId, item);
+    return m;
+  }, [muscles]);
+
+  const maxSets = useMemo(
+    () => Math.max(1, ...muscles.map((m) => m.effectiveSets)),
+    [muscles],
+  );
+
+  const fillFor = (id: string) => heatColor(byId.get(id)?.effectiveSets ?? 0, maxSets);
+
+  const bind = (id: string) => ({
+    fill: fillFor(id),
+    className: "cursor-pointer transition-opacity hover:opacity-80",
+    onMouseEnter: () => setHovered(byId.get(id) ?? null),
+    onMouseLeave: () => setHovered(null),
+  });
+
+  return (
+    <div className="flex flex-col items-center">
+      <div className="grid w-full grid-cols-2 gap-4">
+        {/* Anterior View */}
+        <div className="flex flex-col items-center">
+          <span className="mb-1 text-[11px] font-medium uppercase tracking-wider text-slate-500">
+            Front
+          </span>
+          <svg viewBox="0 0 160 280" className="h-60 w-auto">
+            {/* Head */}
+            <circle cx="80" cy="24" r="14" fill="#334155" />
+            {/* Shoulders / Front & Side Delts */}
+            <ellipse cx="47" cy="60" rx="11" ry="12" {...bind("front_delts")} />
+            <ellipse cx="113" cy="60" rx="11" ry="12" {...bind("front_delts")} />
+            <ellipse cx="38" cy="65" rx="6" ry="10" {...bind("side_delts")} />
+            <ellipse cx="122" cy="65" rx="6" ry="10" {...bind("side_delts")} />
+            {/* Chest */}
+            <rect x="55" y="52" width="23" height="24" rx="6" {...bind("chest")} />
+            <rect x="82" y="52" width="23" height="24" rx="6" {...bind("chest")} />
+            {/* Biceps */}
+            <rect x="33" y="76" width="12" height="30" rx="5" {...bind("biceps")} />
+            <rect x="115" y="76" width="12" height="30" rx="5" {...bind("biceps")} />
+            {/* Forearms */}
+            <rect x="29" y="109" width="11" height="30" rx="5" {...bind("forearms")} />
+            <rect x="120" y="109" width="11" height="30" rx="5" {...bind("forearms")} />
+            {/* Abs & Obliques */}
+            <rect x="65" y="80" width="30" height="46" rx="6" {...bind("abs")} />
+            <rect x="53" y="82" width="10" height="40" rx="4" {...bind("obliques")} />
+            <rect x="97" y="82" width="10" height="40" rx="4" {...bind("obliques")} />
+            {/* Quads & Adductors */}
+            <rect x="54" y="136" width="20" height="62" rx="8" {...bind("quads")} />
+            <rect x="86" y="136" width="20" height="62" rx="8" {...bind("quads")} />
+            <rect x="75" y="140" width="10" height="38" rx="4" {...bind("adductors")} />
+            {/* Lower Legs */}
+            <rect x="57" y="204" width="14" height="54" rx="6" {...bind("calves")} />
+            <rect x="89" y="204" width="14" height="54" rx="6" {...bind("calves")} />
+          </svg>
+        </div>
+
+        {/* Posterior View */}
+        <div className="flex flex-col items-center">
+          <span className="mb-1 text-[11px] font-medium uppercase tracking-wider text-slate-500">
+            Back
+          </span>
+          <svg viewBox="0 0 160 280" className="h-60 w-auto">
+            {/* Head */}
+            <circle cx="80" cy="24" r="14" fill="#334155" />
+            {/* Traps */}
+            <polygon points="62,42 98,42 106,56 54,56" {...bind("traps")} />
+            {/* Rear Delts */}
+            <ellipse cx="44" cy="60" rx="10" ry="11" {...bind("rear_delts")} />
+            <ellipse cx="116" cy="60" rx="10" ry="11" {...bind("rear_delts")} />
+            {/* Upper Back */}
+            <rect x="58" y="56" width="44" height="22" rx="5" {...bind("upper_back")} />
+            {/* Lats */}
+            <polygon points="54,76 74,78 70,108 56,102" {...bind("lats")} />
+            <polygon points="106,76 86,78 90,108 104,102" {...bind("lats")} />
+            {/* Lower Back */}
+            <rect x="66" y="96" width="28" height="28" rx="5" {...bind("lower_back")} />
+            {/* Triceps */}
+            <rect x="33" y="75" width="12" height="31" rx="5" {...bind("triceps")} />
+            <rect x="115" y="75" width="12" height="31" rx="5" {...bind("triceps")} />
+            {/* Forearms */}
+            <rect x="29" y="109" width="11" height="30" rx="5" {...bind("forearms")} />
+            <rect x="120" y="109" width="11" height="30" rx="5" {...bind("forearms")} />
+            {/* Glutes */}
+            <rect x="55" y="128" width="24" height="28" rx="9" {...bind("glutes")} />
+            <rect x="81" y="128" width="24" height="28" rx="9" {...bind("glutes")} />
+            {/* Hamstrings */}
+            <rect x="56" y="160" width="20" height="44" rx="7" {...bind("hamstrings")} />
+            <rect x="84" y="160" width="20" height="44" rx="7" {...bind("hamstrings")} />
+            {/* Calves */}
+            <rect x="58" y="208" width="15" height="50" rx="7" {...bind("calves")} />
+            <rect x="87" y="208" width="15" height="50" rx="7" {...bind("calves")} />
+          </svg>
+        </div>
+      </div>
+
+      <div className="mt-3 h-6 text-center text-xs text-slate-500 dark:text-slate-400">
+        {hovered ? (
+          <span>
+            <strong className="text-slate-900 dark:text-slate-100">
+              {hovered.muscleName}
+            </strong>
+            : {hovered.effectiveSets} effective sets ({hovered.primarySets} primary,{" "}
+            {hovered.secondarySets} secondary)
+          </span>
+        ) : (
+          <span>Hover a muscle group to inspect fractional set volume</span>
+        )}
+      </div>
+    </div>
+  );
+}
