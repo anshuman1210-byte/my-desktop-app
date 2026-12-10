@@ -5,24 +5,31 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      target_os:
+        description: "Platform to build"
+        type: choice
+        default: all
+        options:
+          - all
+          - macos
+          - windows
+      macos_runner:
+        description: "macOS runner image (switch if one pool is congested)"
+        type: choice
+        default: macos-15
+        options:
+          - macos-15
+          - macos-latest
 
 permissions:
   contents: write
 
 jobs:
-  publish-tauri:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: macos-latest
-            args: "--target aarch64-apple-darwin"
-          - platform: macos-latest
-            args: "--target x86_64-apple-darwin"
-          - platform: windows-latest
-            args: ""
-
-    runs-on: ${{ matrix.platform }}
+  build-macos:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.target_os == 'all' || inputs.target_os == 'macos' }}
+    runs-on: ${{ inputs.macos_runner || 'macos-15' }}
+    timeout-minutes: 45
 
     steps:
       - name: Checkout repository
@@ -34,10 +41,10 @@ jobs:
           node-version: 22
           cache: npm
 
-      - name: Install Rust stable
+      - name: Install Rust stable (Apple Silicon + Intel targets)
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
 
       - name: Rust cache
         uses: swatinem/rust-cache@v2
@@ -47,7 +54,7 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
-      - name: Build and publish Tauri bundles
+      - name: Build and publish universal macOS bundle
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -64,4 +71,41 @@ jobs:
           releaseBody: "See the assets below to download and install IronLog for macOS or Windows."
           releaseDraft: true
           prerelease: false
-          args: ${{ matrix.args }}
+          args: "--target universal-apple-darwin"
+
+  build-windows:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.target_os == 'all' || inputs.target_os == 'windows' }}
+    runs-on: windows-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Build and publish Windows bundle
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: v__VERSION__
+          releaseName: "IronLog v__VERSION__"
+          releaseBody: "See the assets below to download and install IronLog for macOS or Windows."
+          releaseDraft: true
+          prerelease: false
