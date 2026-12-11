@@ -483,6 +483,8 @@ export const ipc = {
     unitCategory: "weight" | "length" | "percentage" | "custom";
     customUnit: string | null;
   }) => invoke<MeasurementMetric>("measurement_create_metric", { payload }),
+  deleteMeasurementMetric: (metricId: string) =>
+    invoke<void>("measurement_delete_metric", { metricId }),
   logMeasurement: (payload: {
     metricId: string;
     valueCanonical: number;
@@ -715,6 +717,7 @@ export interface ExerciseProgress {
   allTimeMaxWeightKg: number;
   allTimeBestDurationSeconds: number;
   allTimeBestDistanceMeters: number;
+  latestBodyweightKg: number | null;
   points: ExerciseProgressPoint[];
 }
 

@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use chrono::{DateTime, Datelike, Duration, Local, NaiveDate, Utc};
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 use tauri::State;
 
@@ -79,6 +79,7 @@ pub struct ExerciseProgressDto {
     pub all_time_max_weight_kg: f64,
     pub all_time_best_duration_seconds: i64,
     pub all_time_best_distance_meters: f64,
+    pub latest_bodyweight_kg: Option<f64>,
     pub points: Vec<ExerciseProgressPoint>,
 }
 
@@ -460,6 +461,18 @@ pub fn analytics_exercise_progress(
             });
         }
 
+        let latest_bodyweight_kg: Option<f64> = conn
+            .query_row(
+                "SELECT value_canonical
+                 FROM body_measurements
+                 WHERE metric_id = 'body_weight'
+                 ORDER BY recorded_at DESC
+                 LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+
         Ok(ExerciseProgressDto {
             exercise_id,
             exercise_type,
@@ -468,6 +481,7 @@ pub fn analytics_exercise_progress(
             all_time_max_weight_kg,
             all_time_best_duration_seconds,
             all_time_best_distance_meters,
+            latest_bodyweight_kg,
             points,
         })
     })

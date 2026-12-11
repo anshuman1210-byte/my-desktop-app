@@ -101,6 +101,7 @@ pub fn run() {
             commands::analytics::analytics_pr_ledger,
             commands::measurements::measurement_list_metrics,
             commands::measurements::measurement_create_metric,
+            commands::measurements::measurement_delete_metric,
             commands::measurements::measurement_log,
             commands::measurements::measurement_delete,
             commands::measurements::measurement_series,

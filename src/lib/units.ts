@@ -3,6 +3,20 @@ const CM_TO_IN = 0.3937007874;
 const METERS_PER_KM = 1000;
 const METERS_PER_MI = 1609.344;
 
+export function todayLocalIsoDate(date = new Date()): string {
+  const yyyy = date.getFullYear();
+  const mm = String(date.getMonth() + 1).padStart(2, "0");
+  const dd = String(date.getDate()).padStart(2, "0");
+  return `${yyyy}-${mm}-${dd}`;
+}
+
+export function initialsFor(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return "A";
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+}
+
 export function extractErrorMessage(err: unknown, fallback = "Operation failed"): string {
   if (typeof err === "string" && err.trim()) return err;
   if (err && typeof err === "object") {

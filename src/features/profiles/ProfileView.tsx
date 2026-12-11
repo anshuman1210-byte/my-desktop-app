@@ -11,7 +11,7 @@ import {
   X,
 } from "lucide-react";
 import { ipc, UserProfile } from "../../lib/ipc";
-import { formatVolume } from "../../lib/units";
+import { formatVolume, initialsFor } from "../../lib/units";
 import { useSettingsStore } from "../../stores/useSettingsStore";
 import { useTimerStore } from "../../stores/useTimerStore";
 import { ConfirmDialog } from "../../components/ui/ConfirmDialog";
@@ -40,13 +40,6 @@ const LEVELS: { value: UserProfile["experienceLevel"]; label: string }[] = [
   { value: "intermediate", label: "Intermediate" },
   { value: "advanced", label: "Advanced" },
 ];
-
-export function initialsFor(name: string): string {
-  const parts = name.trim().split(/\s+/).filter(Boolean);
-  if (parts.length === 0) return "A";
-  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
-  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
-}
 
 export function ProfileView() {
   const queryClient = useQueryClient();

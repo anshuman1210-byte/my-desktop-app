@@ -172,6 +172,31 @@ pub fn measurement_create_metric(
 }
 
 #[tauri::command]
+pub fn measurement_delete_metric(db: State<'_, Database>, metric_id: String) -> AppResult<()> {
+    db.with_conn(|conn| {
+        let is_builtin: bool = conn
+            .query_row(
+                "SELECT is_builtin FROM measurement_metrics WHERE id = ?1",
+                params![metric_id],
+                |r| Ok(r.get::<_, i64>(0)? != 0),
+            )
+            .map_err(|_| AppError::NotFound(format!("Metric {metric_id} not found")))?;
+
+        if is_builtin {
+            return Err(AppError::Validation(
+                "Built-in body metrics cannot be deleted".to_string(),
+            ));
+        }
+
+        conn.execute(
+            "DELETE FROM measurement_metrics WHERE id = ?1 AND is_builtin = 0",
+            params![metric_id],
+        )?;
+        Ok(())
+    })
+}
+
+#[tauri::command]
 pub fn measurement_log(
     db: State<'_, Database>,
     payload: LogMeasurementPayload,

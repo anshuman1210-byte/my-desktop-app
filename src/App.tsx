@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Activity,
@@ -15,19 +15,38 @@ import {
   User,
 } from "lucide-react";
 import { Exercise, ipc } from "./lib/ipc";
-import { formatDuration } from "./lib/units";
+import { formatDuration, initialsFor } from "./lib/units";
 import { useSettingsStore } from "./stores/useSettingsStore";
 import { useTimerStore } from "./stores/useTimerStore";
 import { CommandPalette } from "./components/ui/CommandPalette";
 import { PlateCalcModal } from "./components/ui/PlateCalcModal";
 import { ExerciseFormModal } from "./components/ui/ExerciseFormModal";
-import { ExercisesView } from "./features/exercises/ExercisesView";
-import { RoutinesView } from "./features/routines/RoutinesView";
 import { LoggerView } from "./features/logger/LoggerView";
-import { AnalyticsView } from "./features/analytics/AnalyticsView";
-import { MeasurementsView } from "./features/measurements/MeasurementsView";
-import { ProfileView, initialsFor } from "./features/profiles/ProfileView";
-import { SettingsView } from "./features/settings/SettingsView";
+
+const RoutinesView = lazy(() =>
+  import("./features/routines/RoutinesView").then((m) => ({ default: m.RoutinesView })),
+);
+const ExercisesView = lazy(() =>
+  import("./features/exercises/ExercisesView").then((m) => ({
+    default: m.ExercisesView,
+  })),
+);
+const AnalyticsView = lazy(() =>
+  import("./features/analytics/AnalyticsView").then((m) => ({
+    default: m.AnalyticsView,
+  })),
+);
+const MeasurementsView = lazy(() =>
+  import("./features/measurements/MeasurementsView").then((m) => ({
+    default: m.MeasurementsView,
+  })),
+);
+const ProfileView = lazy(() =>
+  import("./features/profiles/ProfileView").then((m) => ({ default: m.ProfileView })),
+);
+const SettingsView = lazy(() =>
+  import("./features/settings/SettingsView").then((m) => ({ default: m.SettingsView })),
+);
 
 type NavKey =
   | "logger"
@@ -282,17 +301,25 @@ export default function App() {
       {/* Main Content + Persistent Mini-Bar */}
       <div className="relative flex flex-1 flex-col overflow-hidden">
         <main className="flex-1 overflow-y-auto p-6">
-          {activeNav === "logger" && <LoggerView />}
-          {activeNav === "routines" && (
-            <RoutinesView
-              onStartWorkout={(routineId) => startWorkoutMut.mutate(routineId)}
-            />
-          )}
-          {activeNav === "exercises" && <ExercisesView />}
-          {activeNav === "analytics" && <AnalyticsView />}
-          {activeNav === "measurements" && <MeasurementsView />}
-          {activeNav === "profile" && <ProfileView />}
-          {activeNav === "settings" && <SettingsView bootstrap={bootstrapQuery.data} />}
+          <Suspense
+            fallback={
+              <div className="flex h-40 items-center justify-center text-xs text-slate-400">
+                Loading view...
+              </div>
+            }
+          >
+            {activeNav === "logger" && <LoggerView />}
+            {activeNav === "routines" && (
+              <RoutinesView
+                onStartWorkout={(routineId) => startWorkoutMut.mutate(routineId)}
+              />
+            )}
+            {activeNav === "exercises" && <ExercisesView />}
+            {activeNav === "analytics" && <AnalyticsView />}
+            {activeNav === "measurements" && <MeasurementsView />}
+            {activeNav === "profile" && <ProfileView />}
+            {activeNav === "settings" && <SettingsView bootstrap={bootstrapQuery.data} />}
+          </Suspense>
         </main>
 
         {activeWorkout && activeNav !== "logger" && (

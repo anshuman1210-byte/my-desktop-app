@@ -591,6 +591,20 @@ export function AnalyticsView() {
                     {formatWeight(progressQuery.data.allTimeBestE1rmKg, unit)}
                   </strong>
                 </span>
+                {progressQuery.data.latestBodyweightKg &&
+                  progressQuery.data.latestBodyweightKg > 0 &&
+                  progressQuery.data.allTimeBestE1rmKg > 0 && (
+                    <span>
+                      Relative Strength:{" "}
+                      <strong className="text-emerald-500">
+                        {(
+                          progressQuery.data.allTimeBestE1rmKg /
+                          progressQuery.data.latestBodyweightKg
+                        ).toFixed(2)}
+                        × BW
+                      </strong>
+                    </span>
+                  )}
                 <span>
                   Max Weight:{" "}
                   <strong className="text-slate-900 dark:text-slate-100">

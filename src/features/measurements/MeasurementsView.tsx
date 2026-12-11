@@ -11,7 +11,7 @@ import {
 } from "recharts";
 import { Camera, Columns2, Plus, Ruler, Trash2 } from "lucide-react";
 import { ipc, MeasurementMetric, ProgressPhoto } from "../../lib/ipc";
-import { cmToIn, inToCm, kgToLb, lbToKg } from "../../lib/units";
+import { cmToIn, inToCm, kgToLb, lbToKg, todayLocalIsoDate } from "../../lib/units";
 import { useSettingsStore } from "../../stores/useSettingsStore";
 import { ConfirmDialog } from "../../components/ui/ConfirmDialog";
 
@@ -78,11 +78,12 @@ function MetricsPanel() {
   const [selectedMetricId, setSelectedMetricId] = useState("body_weight");
   const [days, setDays] = useState<number | null>(90);
   const [inputValue, setInputValue] = useState("");
-  const [inputDate, setInputDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [inputDate, setInputDate] = useState(() => todayLocalIsoDate());
   const [inputNotes, setInputNotes] = useState("");
   const [showNewMetric, setShowNewMetric] = useState(false);
   const [newMetricName, setNewMetricName] = useState("");
   const [newMetricUnit, setNewMetricUnit] = useState("bpm");
+  const [deletingMetric, setDeletingMetric] = useState<MeasurementMetric | null>(null);
 
   const metricsQuery = useQuery({
     queryKey: ["measurementMetrics"],
@@ -164,6 +165,18 @@ function MetricsPanel() {
     },
   });
 
+  const deleteMetricMut = useMutation({
+    mutationFn: (metricId: string) => ipc.deleteMeasurementMetric(metricId),
+    onSuccess: (_res, deletedId) => {
+      setDeletingMetric(null);
+      if (selectedMetricId === deletedId) {
+        setSelectedMetricId("body_weight");
+      }
+      queryClient.invalidateQueries({ queryKey: ["measurementMetrics"] });
+      queryClient.invalidateQueries({ queryKey: ["measurementSeries"] });
+    },
+  });
+
   const unitLabel = unitLabelFor(selectedMetric);
   const series = seriesQuery.data;
 
@@ -231,22 +244,37 @@ function MetricsPanel() {
           {(metricsQuery.data ?? []).map((m) => {
             const active = m.id === selectedMetricId;
             return (
-              <button
+              <div
                 key={m.id}
                 onClick={() => setSelectedMetricId(m.id)}
-                className={`flex w-full items-center justify-between px-4 py-2.5 text-left transition ${
+                className={`flex w-full cursor-pointer items-center justify-between gap-2 px-4 py-2.5 text-left transition ${
                   active
                     ? "bg-blue-600/10 text-blue-600 dark:bg-blue-500/15 dark:text-blue-400"
                     : "hover:bg-slate-50 dark:hover:bg-slate-800/50"
                 }`}
               >
-                <span className="text-sm font-medium">{m.name}</span>
-                <span className="text-xs text-slate-500">
-                  {m.latestValueCanonical !== null
-                    ? `${toDisplay(m.latestValueCanonical, m)} ${unitLabelFor(m)}`
-                    : "—"}
-                </span>
-              </button>
+                <span className="truncate text-sm font-medium">{m.name}</span>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <span className="text-xs text-slate-500">
+                    {m.latestValueCanonical !== null
+                      ? `${toDisplay(m.latestValueCanonical, m)} ${unitLabelFor(m)}`
+                      : "—"}
+                  </span>
+                  {!m.isBuiltin && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setDeletingMetric(m);
+                      }}
+                      title="Delete custom metric"
+                      className="rounded p-1 text-slate-400 hover:text-rose-500"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
             );
           })}
         </div>
@@ -432,6 +460,17 @@ function MetricsPanel() {
           </section>
         )}
       </div>
+
+      {deletingMetric && (
+        <ConfirmDialog
+          title="Delete Custom Metric?"
+          description={`Permanently delete "${deletingMetric.name}" and all ${deletingMetric.entryCount} logged entries for it?`}
+          confirmLabel="Delete Metric"
+          isPending={deleteMetricMut.isPending}
+          onCancel={() => setDeletingMetric(null)}
+          onConfirm={() => deleteMetricMut.mutate(deletingMetric.id)}
+        />
+      )}
     </div>
   );
 }
@@ -483,7 +522,7 @@ function PhotosPanel() {
   const queryClient = useQueryClient();
   const fileRef = useRef<HTMLInputElement>(null);
   const [pose, setPose] = useState<"front" | "side" | "back" | "other">("front");
-  const [date, setDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [date, setDate] = useState(() => todayLocalIsoDate());
   const [compareIds, setCompareIds] = useState<[string | null, string | null]>([
     null,
     null,
