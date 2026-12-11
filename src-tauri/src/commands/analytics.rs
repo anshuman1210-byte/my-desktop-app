@@ -64,15 +64,21 @@ pub struct ExerciseProgressPoint {
     pub best_set_volume_kg: f64,
     pub session_volume_kg: f64,
     pub total_reps: i64,
+    pub best_duration_seconds: i64,
+    pub total_duration_seconds: i64,
+    pub total_distance_meters: f64,
 }
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExerciseProgressDto {
     pub exercise_id: String,
+    pub exercise_type: String,
     pub total_sessions: i64,
     pub all_time_best_e1rm_kg: f64,
     pub all_time_max_weight_kg: f64,
+    pub all_time_best_duration_seconds: i64,
+    pub all_time_best_distance_meters: f64,
     pub points: Vec<ExerciseProgressPoint>,
 }
 
@@ -349,13 +355,24 @@ pub fn analytics_exercise_progress(
     let cutoff = cutoff_iso(days);
 
     db.with_conn(|conn| {
+        let exercise_type: String = conn
+            .query_row(
+                "SELECT exercise_type FROM exercises WHERE id = ?1",
+                params![exercise_id],
+                |r| r.get(0),
+            )
+            .unwrap_or_else(|_| "weight_reps".to_string());
+
         let mut stmt = conn.prepare(
             "SELECT w.id, w.title, w.started_at,
                     COALESCE(MAX(CASE WHEN COALESCE(ws.reps, 0) <= 15 THEN COALESCE(ws.e1rm_kg, 0) ELSE 0 END), 0),
                     COALESCE(MAX(COALESCE(ws.effective_weight_kg, 0)), 0),
                     COALESCE(MAX(COALESCE(ws.set_volume_kg, 0)), 0),
                     COALESCE(SUM(COALESCE(ws.set_volume_kg, 0)), 0),
-                    COALESCE(SUM(COALESCE(ws.reps, 0)), 0)
+                    COALESCE(SUM(COALESCE(ws.reps, 0)), 0),
+                    COALESCE(MAX(COALESCE(ws.duration_seconds, 0)), 0),
+                    COALESCE(SUM(COALESCE(ws.duration_seconds, 0)), 0),
+                    COALESCE(SUM(COALESCE(ws.distance_meters, 0)), 0)
              FROM workout_sets ws
              JOIN workout_exercises we ON ws.workout_exercise_id = we.id
              JOIN workouts w ON we.workout_id = w.id
@@ -377,22 +394,45 @@ pub fn analytics_exercise_progress(
                 round2(r.get::<_, f64>(5)?),
                 round2(r.get::<_, f64>(6)?),
                 r.get::<_, i64>(7)?,
+                r.get::<_, i64>(8)?,
+                r.get::<_, i64>(9)?,
+                round2(r.get::<_, f64>(10)?),
             ))
         })?;
 
         let mut all_time_best_e1rm_kg = 0.0_f64;
         let mut all_time_max_weight_kg = 0.0_f64;
+        let mut all_time_best_duration_seconds = 0_i64;
+        let mut all_time_best_distance_meters = 0.0_f64;
         let mut total_sessions = 0_i64;
         let mut points = Vec::new();
 
         for row in rows {
-            let (w_id, w_title, started_at, best_e1rm, max_w, best_sv, sess_vol, reps) = row?;
+            let (
+                w_id,
+                w_title,
+                started_at,
+                best_e1rm,
+                max_w,
+                best_sv,
+                sess_vol,
+                reps,
+                best_dur,
+                tot_dur,
+                tot_dist,
+            ) = row?;
             total_sessions += 1;
             if best_e1rm > all_time_best_e1rm_kg {
                 all_time_best_e1rm_kg = best_e1rm;
             }
             if max_w > all_time_max_weight_kg {
                 all_time_max_weight_kg = max_w;
+            }
+            if best_dur > all_time_best_duration_seconds {
+                all_time_best_duration_seconds = best_dur;
+            }
+            if tot_dist > all_time_best_distance_meters {
+                all_time_best_distance_meters = tot_dist;
             }
 
             if let Some(ref cut) = cutoff {
@@ -414,14 +454,20 @@ pub fn analytics_exercise_progress(
                 best_set_volume_kg: best_sv,
                 session_volume_kg: sess_vol,
                 total_reps: reps,
+                best_duration_seconds: best_dur,
+                total_duration_seconds: tot_dur,
+                total_distance_meters: tot_dist,
             });
         }
 
         Ok(ExerciseProgressDto {
             exercise_id,
+            exercise_type,
             total_sessions,
             all_time_best_e1rm_kg,
             all_time_max_weight_kg,
+            all_time_best_duration_seconds,
+            all_time_best_distance_meters,
             points,
         })
     })

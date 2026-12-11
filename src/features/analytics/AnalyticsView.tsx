@@ -13,7 +13,13 @@ import {
 } from "recharts";
 import { Download, Flame, Search, TrendingUp, Trophy } from "lucide-react";
 import { ipc } from "../../lib/ipc";
-import { formatDuration, formatVolume, formatWeight, kgToLb } from "../../lib/units";
+import {
+  formatDistance,
+  formatDuration,
+  formatVolume,
+  formatWeight,
+  kgToLb,
+} from "../../lib/units";
 import { useSettingsStore } from "../../stores/useSettingsStore";
 import { MuscleHeatmapSvg } from "./MuscleHeatmapSvg";
 
@@ -25,11 +31,20 @@ const RANGES: { label: string; days: number | null }[] = [
   { label: "ALL", days: null },
 ];
 
-type ProgressMetric = "bestE1rmKg" | "maxWeightKg" | "sessionVolumeKg" | "bestSetVolumeKg";
+type ProgressMetric =
+  | "bestE1rmKg"
+  | "maxWeightKg"
+  | "sessionVolumeKg"
+  | "bestSetVolumeKg"
+  | "totalReps"
+  | "bestDurationSeconds"
+  | "totalDurationSeconds"
+  | "totalDistanceMeters";
 
 export function AnalyticsView() {
   const settings = useSettingsStore((s) => s.settings);
   const unit = settings?.units.weight ?? "kg";
+  const distanceUnit = settings?.units.distance ?? "km";
   const secondaryFactor = settings?.analytics.secondaryMuscleFactor ?? 0.5;
   const [days, setDays] = useState<number | null>(90);
   const [selectedExerciseId, setSelectedExerciseId] = useState<string>(
@@ -116,14 +131,66 @@ export function AnalyticsView() {
     [overview, unit],
   );
 
+  const selectedExType = progressQuery.data?.exerciseType ?? "weight_reps";
+
+  useEffect(() => {
+    if (selectedExType === "duration") {
+      if (metric !== "bestDurationSeconds" && metric !== "totalDurationSeconds") {
+        setMetric("bestDurationSeconds");
+      }
+    } else if (selectedExType === "distance_duration") {
+      if (
+        metric !== "totalDistanceMeters" &&
+        metric !== "totalDurationSeconds" &&
+        metric !== "bestDurationSeconds"
+      ) {
+        setMetric("totalDistanceMeters");
+      }
+    } else if (selectedExType === "bodyweight_reps") {
+      if (
+        metric === "bestDurationSeconds" ||
+        metric === "totalDurationSeconds" ||
+        metric === "totalDistanceMeters"
+      ) {
+        setMetric("totalReps");
+      }
+    } else if (
+      metric === "bestDurationSeconds" ||
+      metric === "totalDurationSeconds" ||
+      metric === "totalDistanceMeters"
+    ) {
+      setMetric("bestE1rmKg");
+    }
+  }, [selectedExType, metric]);
+
+  const metricUnitLabel =
+    metric === "totalReps"
+      ? "reps"
+      : metric === "bestDurationSeconds" || metric === "totalDurationSeconds"
+        ? "sec"
+        : metric === "totalDistanceMeters"
+          ? distanceUnit
+          : unit;
+
   const exerciseChartData = useMemo(
     () =>
-      (progressQuery.data?.points ?? []).map((p) => ({
-        date: p.date.slice(5),
-        value: convertVal(p[metric]),
-        title: p.workoutTitle,
-      })),
-    [progressQuery.data, metric, unit],
+      (progressQuery.data?.points ?? []).map((p) => {
+        let value: number;
+        if (metric === "totalReps" || metric === "bestDurationSeconds" || metric === "totalDurationSeconds") {
+          value = p[metric];
+        } else if (metric === "totalDistanceMeters") {
+          const divisor = distanceUnit === "mi" ? 1609.344 : 1000;
+          value = Math.round((p.totalDistanceMeters / divisor) * 100) / 100;
+        } else {
+          value = convertVal(p[metric]);
+        }
+        return {
+          date: p.date.slice(5),
+          value,
+          title: p.workoutTitle,
+        };
+      }),
+    [progressQuery.data, metric, unit, distanceUnit],
   );
 
   // Build last 112 days (16 weeks) grid for consistency heatmap in local timezone
@@ -465,28 +532,73 @@ export function AnalyticsView() {
               onChange={(e) => setMetric(e.target.value as ProgressMetric)}
               className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-900 dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
             >
-              <option value="bestE1rmKg">Estimated 1RM ({unit})</option>
-              <option value="maxWeightKg">Max Weight ({unit})</option>
-              <option value="sessionVolumeKg">Session Volume ({unit})</option>
-              <option value="bestSetVolumeKg">Best Set Volume ({unit})</option>
+              {selectedExType === "duration" ? (
+                <>
+                  <option value="bestDurationSeconds">Best Set Duration (s)</option>
+                  <option value="totalDurationSeconds">Total Session Duration (s)</option>
+                </>
+              ) : selectedExType === "distance_duration" ? (
+                <>
+                  <option value="totalDistanceMeters">Total Distance ({distanceUnit})</option>
+                  <option value="totalDurationSeconds">Total Duration (s)</option>
+                  <option value="bestDurationSeconds">Best Set Duration (s)</option>
+                </>
+              ) : (
+                <>
+                  <option value="bestE1rmKg">Estimated 1RM ({unit})</option>
+                  <option value="maxWeightKg">Max Weight ({unit})</option>
+                  <option value="sessionVolumeKg">Session Volume ({unit})</option>
+                  <option value="bestSetVolumeKg">Best Set Volume ({unit})</option>
+                  <option value="totalReps">Total Session Reps</option>
+                </>
+              )}
             </select>
           </div>
         </div>
 
         {progressQuery.data && progressQuery.data.totalSessions > 0 && (
           <div className="mt-3 flex flex-wrap gap-4 text-xs text-slate-500">
-            <span>
-              All-time Best e1RM:{" "}
-              <strong className="text-slate-900 dark:text-slate-100">
-                {formatWeight(progressQuery.data.allTimeBestE1rmKg, unit)}
-              </strong>
-            </span>
-            <span>
-              Max Weight:{" "}
-              <strong className="text-slate-900 dark:text-slate-100">
-                {formatWeight(progressQuery.data.allTimeMaxWeightKg, unit)}
-              </strong>
-            </span>
+            {selectedExType === "duration" ? (
+              <span>
+                Best Hold / Duration:{" "}
+                <strong className="text-slate-900 dark:text-slate-100">
+                  {formatDuration(progressQuery.data.allTimeBestDurationSeconds)}
+                </strong>
+              </span>
+            ) : selectedExType === "distance_duration" ? (
+              <>
+                <span>
+                  Best Session Distance:{" "}
+                  <strong className="text-slate-900 dark:text-slate-100">
+                    {formatDistance(
+                      progressQuery.data.allTimeBestDistanceMeters,
+                      distanceUnit,
+                    )}
+                  </strong>
+                </span>
+                <span>
+                  Longest Set:{" "}
+                  <strong className="text-slate-900 dark:text-slate-100">
+                    {formatDuration(progressQuery.data.allTimeBestDurationSeconds)}
+                  </strong>
+                </span>
+              </>
+            ) : (
+              <>
+                <span>
+                  All-time Best e1RM:{" "}
+                  <strong className="text-slate-900 dark:text-slate-100">
+                    {formatWeight(progressQuery.data.allTimeBestE1rmKg, unit)}
+                  </strong>
+                </span>
+                <span>
+                  Max Weight:{" "}
+                  <strong className="text-slate-900 dark:text-slate-100">
+                    {formatWeight(progressQuery.data.allTimeMaxWeightKg, unit)}
+                  </strong>
+                </span>
+              </>
+            )}
             <span>Sessions Logged: {progressQuery.data.totalSessions}</span>
           </div>
         )}
@@ -517,7 +629,7 @@ export function AnalyticsView() {
                 <Area
                   type="monotone"
                   dataKey="value"
-                  name={unit}
+                  name={metricUnitLabel}
                   stroke="#3B82F6"
                   strokeWidth={2}
                   fill="url(#e1rmGrad)"

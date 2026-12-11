@@ -692,13 +692,19 @@ export interface ExerciseProgressPoint {
   bestSetVolumeKg: number;
   sessionVolumeKg: number;
   totalReps: number;
+  bestDurationSeconds: number;
+  totalDurationSeconds: number;
+  totalDistanceMeters: number;
 }
 
 export interface ExerciseProgress {
   exerciseId: string;
+  exerciseType: ExerciseType;
   totalSessions: number;
   allTimeBestE1rmKg: number;
   allTimeMaxWeightKg: number;
+  allTimeBestDurationSeconds: number;
+  allTimeBestDistanceMeters: number;
   points: ExerciseProgressPoint[];
 }
 

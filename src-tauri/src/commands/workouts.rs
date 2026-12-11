@@ -124,54 +124,6 @@ pub struct UpsertWorkoutSetPayload {
     pub is_completed: bool,
 }
 
-fn load_ghost_sets_for_exercise(
-    conn: &Connection,
-    exercise_id: &str,
-    exclude_workout_id: &str,
-) -> AppResult<HashMap<i64, GhostSetDto>> {
-    let last_we_id: Option<String> = conn
-        .query_row(
-            "SELECT we.id
-             FROM workout_exercises we
-             JOIN workouts w ON w.id = we.workout_id
-             WHERE we.exercise_id = ?1
-               AND w.status = 'completed'
-               AND w.id != ?2
-             ORDER BY w.started_at DESC
-             LIMIT 1",
-            params![exercise_id, exclude_workout_id],
-            |row| row.get(0),
-        )
-        .optional()?;
-
-    let mut map = HashMap::new();
-    if let Some(we_id) = last_we_id {
-        let mut stmt = conn.prepare(
-            "SELECT set_index, weight_kg, reps, duration_seconds, distance_meters, rpe
-             FROM workout_sets
-             WHERE workout_exercise_id = ?1 AND is_completed = 1
-             ORDER BY set_index ASC",
-        )?;
-        let rows = stmt.query_map(params![we_id], |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                GhostSetDto {
-                    weight_kg: row.get(1)?,
-                    reps: row.get(2)?,
-                    duration_seconds: row.get(3)?,
-                    distance_meters: row.get(4)?,
-                    rpe: row.get(5)?,
-                },
-            ))
-        })?;
-        for r in rows {
-            let (idx, ghost) = r?;
-            map.insert(idx, ghost);
-        }
-    }
-    Ok(map)
-}
-
 fn load_workout_detail(conn: &Connection, workout_id: &str) -> AppResult<WorkoutDetailDto> {
     let (
         id,
@@ -253,72 +205,134 @@ fn load_workout_detail(conn: &Connection, workout_id: &str) -> AppResult<Workout
         exercises.push(ex?);
     }
 
-    let mut set_stmt = conn.prepare(
-        "SELECT id, workout_exercise_id, set_index, set_type, weight_kg, reps,
-                duration_seconds, distance_meters, rpe, rir, e1rm_kg, set_volume_kg, is_completed
-         FROM workout_sets
-         WHERE workout_exercise_id = ?1
-         ORDER BY set_index ASC",
-    )?;
-
-    for ex in &mut exercises {
-        // Load historical PR baselines excluding the current workout for real-time PR detection
-        ex.best_weight_kg = conn
-            .query_row(
-                "SELECT MAX(ws.effective_weight_kg)
+    if !exercises.is_empty() {
+        // 1. Batched historical PR baselines (excluding current workout)
+        let mut pr_baselines: HashMap<String, (Option<f64>, Option<f64>)> = HashMap::new();
+        {
+            let mut pr_stmt = conn.prepare(
+                "SELECT we.exercise_id,
+                        MAX(ws.effective_weight_kg),
+                        MAX(CASE WHEN COALESCE(ws.reps, 0) <= 15 THEN ws.e1rm_kg ELSE NULL END)
                  FROM workout_sets ws
                  JOIN workout_exercises we ON ws.workout_exercise_id = we.id
                  JOIN workouts w ON we.workout_id = w.id
-                 WHERE we.exercise_id = ?1
+                 WHERE we.exercise_id IN (
+                     SELECT DISTINCT exercise_id FROM workout_exercises WHERE workout_id = ?1
+                 )
                    AND w.status = 'completed'
-                   AND w.id != ?2
-                   AND ws.is_completed = 1
-                   AND ws.set_type != 'warmup'",
-                params![ex.exercise_id, id],
-                |r| r.get::<_, Option<f64>>(0),
-            )
-            .optional()?
-            .flatten();
-        ex.best_e1rm_kg = conn
-            .query_row(
-                "SELECT MAX(ws.e1rm_kg)
-                 FROM workout_sets ws
-                 JOIN workout_exercises we ON ws.workout_exercise_id = we.id
-                 JOIN workouts w ON we.workout_id = w.id
-                 WHERE we.exercise_id = ?1
-                   AND w.status = 'completed'
-                   AND w.id != ?2
+                   AND w.id != ?1
                    AND ws.is_completed = 1
                    AND ws.set_type != 'warmup'
-                   AND COALESCE(ws.reps, 0) <= 15",
-                params![ex.exercise_id, id],
-                |r| r.get::<_, Option<f64>>(0),
-            )
-            .optional()?
-            .flatten();
+                 GROUP BY we.exercise_id",
+            )?;
+            let rows = pr_stmt.query_map(params![id], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Option<f64>>(1)?,
+                    r.get::<_, Option<f64>>(2)?,
+                ))
+            })?;
+            for r in rows {
+                let (ex_id, bw, be1rm) = r?;
+                pr_baselines.insert(ex_id, (bw, be1rm));
+            }
+        }
 
-        let ghosts = load_ghost_sets_for_exercise(conn, &ex.exercise_id, &id)?;
-        let s_rows = set_stmt.query_map(params![ex.id], |row| {
-            let set_index: i64 = row.get(2)?;
-            Ok(WorkoutSetDto {
-                id: row.get(0)?,
-                workout_exercise_id: row.get(1)?,
-                set_index,
-                set_type: row.get(3)?,
-                weight_kg: row.get(4)?,
-                reps: row.get(5)?,
-                duration_seconds: row.get(6)?,
-                distance_meters: row.get(7)?,
-                rpe: row.get(8)?,
-                rir: row.get(9)?,
-                e1rm_kg: row.get(10)?,
-                set_volume_kg: row.get(11)?,
-                is_completed: row.get::<_, i64>(12)? != 0,
-                previous: ghosts.get(&set_index).cloned(),
-            })
-        })?;
-        for s in s_rows {
-            ex.sets.push(s?);
+        // 2. Batched ghost sets for all exercises in this workout (latest completed session per exercise)
+        let mut ghosts_by_ex: HashMap<String, HashMap<i64, GhostSetDto>> = HashMap::new();
+        {
+            let mut g_stmt = conn.prepare(
+                "WITH latest_we AS (
+                     SELECT we.exercise_id, we.id AS we_id,
+                            ROW_NUMBER() OVER (PARTITION BY we.exercise_id ORDER BY w.started_at DESC) AS rn
+                     FROM workout_exercises we
+                     JOIN workouts w ON w.id = we.workout_id
+                     WHERE we.exercise_id IN (
+                         SELECT DISTINCT exercise_id FROM workout_exercises WHERE workout_id = ?1
+                     )
+                       AND w.status = 'completed'
+                       AND w.id != ?1
+                 )
+                 SELECT lw.exercise_id, ws.set_index, ws.weight_kg, ws.reps,
+                        ws.duration_seconds, ws.distance_meters, ws.rpe
+                 FROM latest_we lw
+                 JOIN workout_sets ws ON ws.workout_exercise_id = lw.we_id
+                 WHERE lw.rn = 1 AND ws.is_completed = 1
+                 ORDER BY ws.set_index ASC",
+            )?;
+            let rows = g_stmt.query_map(params![id], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    GhostSetDto {
+                        weight_kg: r.get(2)?,
+                        reps: r.get(3)?,
+                        duration_seconds: r.get(4)?,
+                        distance_meters: r.get(5)?,
+                        rpe: r.get(6)?,
+                    },
+                ))
+            })?;
+            for r in rows {
+                let (ex_id, set_idx, ghost) = r?;
+                ghosts_by_ex.entry(ex_id).or_default().insert(set_idx, ghost);
+            }
+        }
+
+        // 3. Batched sets for all exercises in this workout
+        let mut sets_by_we: HashMap<String, Vec<WorkoutSetDto>> = HashMap::new();
+        {
+            let mut set_stmt = conn.prepare(
+                "SELECT ws.id, ws.workout_exercise_id, we.exercise_id, ws.set_index, ws.set_type,
+                        ws.weight_kg, ws.reps, ws.duration_seconds, ws.distance_meters,
+                        ws.rpe, ws.rir, ws.e1rm_kg, ws.set_volume_kg, ws.is_completed
+                 FROM workout_sets ws
+                 JOIN workout_exercises we ON ws.workout_exercise_id = we.id
+                 WHERE we.workout_id = ?1
+                 ORDER BY we.sort_order ASC, ws.set_index ASC",
+            )?;
+            let s_rows = set_stmt.query_map(params![id], |row| {
+                let we_id: String = row.get(1)?;
+                let ex_id: String = row.get(2)?;
+                let set_index: i64 = row.get(3)?;
+                let previous = ghosts_by_ex
+                    .get(&ex_id)
+                    .and_then(|m| m.get(&set_index))
+                    .cloned();
+                Ok((
+                    we_id.clone(),
+                    WorkoutSetDto {
+                        id: row.get(0)?,
+                        workout_exercise_id: we_id,
+                        set_index,
+                        set_type: row.get(4)?,
+                        weight_kg: row.get(5)?,
+                        reps: row.get(6)?,
+                        duration_seconds: row.get(7)?,
+                        distance_meters: row.get(8)?,
+                        rpe: row.get(9)?,
+                        rir: row.get(10)?,
+                        e1rm_kg: row.get(11)?,
+                        set_volume_kg: row.get(12)?,
+                        is_completed: row.get::<_, i64>(13)? != 0,
+                        previous,
+                    },
+                ))
+            })?;
+            for s in s_rows {
+                let (we_id, dto) = s?;
+                sets_by_we.entry(we_id).or_default().push(dto);
+            }
+        }
+
+        for ex in &mut exercises {
+            if let Some(&(bw, be1rm)) = pr_baselines.get(&ex.exercise_id) {
+                ex.best_weight_kg = bw;
+                ex.best_e1rm_kg = be1rm;
+            }
+            if let Some(sets) = sets_by_we.remove(&ex.id) {
+                ex.sets = sets;
+            }
         }
     }
 
@@ -1344,23 +1358,33 @@ pub fn workout_list(
             items.push(row?);
         }
 
-        let mut ex_stmt = conn.prepare(
-            "SELECT e.name,
-                    (SELECT COUNT(*) FROM workout_sets ws WHERE ws.workout_exercise_id = we.id AND ws.is_completed = 1)
-             FROM workout_exercises we
-             JOIN exercises e ON e.id = we.exercise_id
-             WHERE we.workout_id = ?1
-             ORDER BY we.sort_order ASC",
-        )?;
-
-        for item in &mut items {
-            let ex_rows = ex_stmt.query_map(params![item.id], |r| {
-                let name: String = r.get(0)?;
-                let cnt: i64 = r.get(1)?;
-                Ok(format!("{cnt}× {name}"))
+        if !items.is_empty() {
+            let placeholders = vec!["?"; items.len()].join(", ");
+            let sql = format!(
+                "SELECT we.workout_id, e.name,
+                        (SELECT COUNT(*) FROM workout_sets ws WHERE ws.workout_exercise_id = we.id AND ws.is_completed = 1)
+                 FROM workout_exercises we
+                 JOIN exercises e ON e.id = we.exercise_id
+                 WHERE we.workout_id IN ({placeholders})
+                 ORDER BY we.sort_order ASC"
+            );
+            let mut ex_stmt = conn.prepare(&sql)?;
+            let ids_iter = items.iter().map(|i| i.id.as_str());
+            let mut ex_by_workout: HashMap<String, Vec<String>> = HashMap::new();
+            let ex_rows = ex_stmt.query_map(rusqlite::params_from_iter(ids_iter), |r| {
+                let wk_id: String = r.get(0)?;
+                let name: String = r.get(1)?;
+                let cnt: i64 = r.get(2)?;
+                Ok((wk_id, format!("{cnt}× {name}")))
             })?;
             for ex in ex_rows {
-                item.exercises.push(ex?);
+                let (wk_id, label) = ex?;
+                ex_by_workout.entry(wk_id).or_default().push(label);
+            }
+            for item in &mut items {
+                if let Some(list) = ex_by_workout.remove(&item.id) {
+                    item.exercises = list;
+                }
             }
         }
 
