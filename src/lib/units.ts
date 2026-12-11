@@ -225,3 +225,41 @@ export function generateWarmupRamp(
   }
   return results;
 }
+
+/**
+ * Exports a text file using the native Web Share Sheet when supported (iOS WKWebView / mobile),
+ * falling back to an <a download> Blob download on desktop.
+ */
+export async function downloadOrShareTextFile(
+  content: string,
+  filename: string,
+  mimeType: string,
+): Promise<"shared" | "downloaded"> {
+  if (typeof navigator !== "undefined" && typeof File !== "undefined") {
+    try {
+      const file = new File([content], filename, { type: mimeType });
+      if (
+        typeof navigator.canShare === "function" &&
+        typeof navigator.share === "function" &&
+        navigator.canShare({ files: [file] })
+      ) {
+        await navigator.share({ files: [file], title: filename });
+        return "shared";
+      }
+    } catch (err) {
+      // If user dismissed the iOS share sheet, don't trigger a fallback download
+      if (err instanceof DOMException && err.name === "AbortError") {
+        return "shared";
+      }
+    }
+  }
+
+  const blob = new Blob([content], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+  return "downloaded";
+}

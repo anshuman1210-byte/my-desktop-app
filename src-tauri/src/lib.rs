@@ -39,9 +39,10 @@ pub fn run() {
             app.manage(settings_store);
             Ok(())
         })
-        .on_window_event(|window, event| {
-            if let tauri::WindowEvent::CloseRequested { .. } = event {
-                let app = window.app_handle();
+        .on_window_event(|_window, _event| {
+            #[cfg(desktop)]
+            if let tauri::WindowEvent::CloseRequested { .. } = _event {
+                let app = _window.app_handle();
                 if let (Some(db), Some(settings_store)) = (
                     app.try_state::<Database>(),
                     app.try_state::<SettingsStore>(),

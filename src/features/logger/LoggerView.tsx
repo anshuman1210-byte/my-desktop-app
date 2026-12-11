@@ -557,7 +557,7 @@ export function LoggerView() {
   return (
     <div className="mx-auto max-w-4xl space-y-5 pb-16">
       {/* Top Sticky Header */}
-      <div className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white/95 p-4 shadow-sm backdrop-blur-sm dark:border-slate-800 dark:bg-[#131822]/95">
+      <div className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white/95 p-3 shadow-sm backdrop-blur-sm sm:p-4 dark:border-slate-800 dark:bg-[#131822]/95">
         <div className="min-w-0 flex-1">
           <input
             type="text"
@@ -570,16 +570,16 @@ export function LoggerView() {
                 });
               }
             }}
-            className="w-full bg-transparent text-lg font-bold text-slate-900 focus:outline-none dark:text-slate-100"
+            className="w-full bg-transparent text-base font-bold text-slate-900 focus:outline-none sm:text-lg dark:text-slate-100"
           />
-          <div className="mt-1 flex flex-wrap items-center gap-3 text-xs text-slate-500">
+          <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-slate-500">
             <span className="inline-flex items-center gap-1 font-medium text-blue-500">
               <Clock className="h-3.5 w-3.5" />
               {formatDuration(elapsedSeconds)}
             </span>
             <span>Volume: {formatVolume(liveStats.volumeKg, unit)}</span>
             <span>Sets: {liveStats.workingSets}</span>
-            <span className="inline-flex items-center gap-1 border-l border-slate-200 pl-3 dark:border-slate-700">
+            <span className="inline-flex items-center gap-1 sm:border-l sm:border-slate-200 sm:pl-3 dark:sm:border-slate-700">
               <Timer className="h-3 w-3 text-slate-400" />
               {[60, 90, 120, 180].map((sec) => (
                 <button
@@ -587,7 +587,7 @@ export function LoggerView() {
                   type="button"
                   onClick={() => timer.start(sec, "Manual Rest")}
                   title={`Start ${sec}s rest timer`}
-                  className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600 transition hover:bg-blue-600 hover:text-white dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-blue-600"
+                  className="rounded bg-slate-100 px-2 py-1 text-[11px] font-semibold text-slate-600 transition hover:bg-blue-600 hover:text-white md:px-1.5 md:py-0.5 md:text-[10px] dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-blue-600"
                 >
                   {sec >= 120 ? `${sec / 60}m` : `${sec}s`}
                 </button>
@@ -596,7 +596,7 @@ export function LoggerView() {
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex w-full items-center justify-end gap-2 sm:w-auto">
           <button
             onClick={() => {
               setPlateCalcWeight(undefined);
@@ -711,7 +711,7 @@ export function LoggerView() {
           return (
           <div
             key={ex.id}
-            className={`rounded-xl border bg-white p-4 dark:bg-[#131822] ${
+            className={`rounded-xl border bg-white p-3 sm:p-4 dark:bg-[#131822] ${
               ex.supersetId
                 ? "border-l-4 border-slate-200 border-l-violet-500 dark:border-slate-800 dark:border-l-violet-500"
                 : "border-slate-200 dark:border-slate-800/80"
@@ -772,6 +772,7 @@ export function LoggerView() {
                   <Timer className="h-3 w-3 text-blue-500" />
                   <input
                     type="number"
+                    inputMode="numeric"
                     min={0}
                     max={600}
                     step={15}
@@ -963,21 +964,21 @@ export function LoggerView() {
             )}
 
             {/* Set Table Header */}
-            <div className="mt-3 grid grid-cols-12 gap-2 px-1 text-[11px] font-medium uppercase text-slate-500">
+            <div className="mt-3 grid grid-cols-12 gap-1 px-0.5 text-[10px] font-medium uppercase text-slate-500 sm:gap-2 sm:px-1 sm:text-[11px]">
               <div className="col-span-1 text-center">Set</div>
-              <div className="col-span-3">Previous</div>
+              <div className="col-span-2 sm:col-span-3">Prev</div>
               {ex.exerciseType === "bodyweight_reps" ? (
-                <div className="col-span-4">Reps</div>
+                <div className="col-span-5 sm:col-span-4">Reps</div>
               ) : ex.exerciseType === "duration" ? (
-                <div className="col-span-4">Time (s / m:s)</div>
+                <div className="col-span-5 sm:col-span-4">Time (s / m:s)</div>
               ) : ex.exerciseType === "distance_duration" ? (
                 <>
-                  <div className="col-span-2">{distanceUnit.toUpperCase()}</div>
+                  <div className="col-span-3 sm:col-span-2">{distanceUnit.toUpperCase()}</div>
                   <div className="col-span-2">Time</div>
                 </>
               ) : (
                 <>
-                  <div className="col-span-2">
+                  <div className="col-span-3 sm:col-span-2">
                     {ex.exerciseType === "bodyweight_weighted"
                       ? `+${exUnit.toUpperCase()}`
                       : ex.exerciseType === "bodyweight_assisted"
@@ -1048,7 +1049,7 @@ export function LoggerView() {
               onClick={() =>
                 addSetMut.mutate({ workoutId: active.id, workoutExerciseId: ex.id })
               }
-              className="mt-3 w-full rounded-lg border border-dashed border-slate-300 py-1.5 text-xs font-medium text-slate-500 transition hover:border-blue-500 hover:text-blue-500 dark:border-slate-700"
+              className="mt-3 w-full rounded-lg border border-dashed border-slate-300 py-2.5 text-xs font-medium text-slate-500 transition hover:border-blue-500 hover:text-blue-500 md:py-1.5 dark:border-slate-700"
             >
               + Add Set
             </button>
@@ -1406,7 +1407,7 @@ export function SetRowEditor({
   return (
     <div className="space-y-1">
       <div
-        className={`grid grid-cols-12 items-center gap-2 rounded-lg px-1 py-1 transition ${
+        className={`grid grid-cols-12 items-center gap-1 rounded-lg px-0.5 py-1 transition sm:gap-2 sm:px-1 ${
           setRow.isCompleted ? "bg-emerald-500/10" : ""
         }`}
       >
@@ -1415,19 +1416,19 @@ export function SetRowEditor({
             type="button"
             onClick={cycleSetType}
             title="Click to cycle Normal / Warm-up / Drop / Failure"
-            className={`inline-flex h-6 w-6 items-center justify-center rounded text-xs font-bold ${badge.cls}`}
+            className={`inline-flex h-8 w-7 items-center justify-center rounded text-xs font-bold md:h-6 md:w-6 ${badge.cls}`}
           >
             {badge.label || setRow.setIndex + 1}
           </button>
         </div>
 
-        <div className="col-span-3 truncate text-xs text-slate-400">
+        <div className="col-span-2 truncate text-[11px] text-slate-400 sm:col-span-3 sm:text-xs">
           {ghostLabel ? (
             <button
               type="button"
               onClick={applyGhost}
-              title="Click to copy previous set"
-              className="hover:text-blue-400"
+              title="Tap to copy previous set"
+              className="max-w-full truncate hover:text-blue-400"
             >
               {ghostLabel}
             </button>
@@ -1437,35 +1438,38 @@ export function SetRowEditor({
         </div>
 
         {exerciseType === "bodyweight_reps" ? (
-          <div className="col-span-4">
+          <div className="col-span-5 sm:col-span-4">
             <input
               type="number"
+              inputMode="numeric"
               min={0}
               value={repsStr}
               onChange={(e) => setRepsStr(e.target.value)}
               onBlur={() => void persist()}
               onKeyDown={handleInputKeyDown}
               placeholder="0"
-              className="w-full rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-medium text-slate-900 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
+              className="w-full rounded-md border border-slate-200 bg-slate-50 px-1.5 py-2 text-base font-medium text-slate-900 focus:border-blue-500 focus:outline-none sm:px-2 md:py-1 md:text-xs dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
             />
           </div>
         ) : exerciseType === "duration" ? (
-          <div className="col-span-4">
+          <div className="col-span-5 sm:col-span-4">
             <input
               type="text"
+              inputMode="decimal"
               value={durationStr}
               onChange={(e) => setDurationStr(e.target.value)}
               onBlur={() => void persist()}
               onKeyDown={handleInputKeyDown}
               placeholder="e.g. 60 or 1:30"
-              className="w-full rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-medium text-slate-900 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
+              className="w-full rounded-md border border-slate-200 bg-slate-50 px-1.5 py-2 text-base font-medium text-slate-900 focus:border-blue-500 focus:outline-none sm:px-2 md:py-1 md:text-xs dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
             />
           </div>
         ) : exerciseType === "distance_duration" ? (
           <>
-            <div className="col-span-2">
+            <div className="col-span-3 sm:col-span-2">
               <input
                 type="number"
+                inputMode="decimal"
                 min={0}
                 step="0.1"
                 value={distanceStr}
@@ -1473,26 +1477,28 @@ export function SetRowEditor({
                 onBlur={() => void persist()}
                 onKeyDown={handleInputKeyDown}
                 placeholder="0.0"
-                className="w-full rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-medium text-slate-900 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
+                className="w-full rounded-md border border-slate-200 bg-slate-50 px-1.5 py-2 text-base font-medium text-slate-900 focus:border-blue-500 focus:outline-none sm:px-2 md:py-1 md:text-xs dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
               />
             </div>
             <div className="col-span-2">
               <input
                 type="text"
+                inputMode="decimal"
                 value={durationStr}
                 onChange={(e) => setDurationStr(e.target.value)}
                 onBlur={() => void persist()}
                 onKeyDown={handleInputKeyDown}
                 placeholder="m:ss"
-                className="w-full rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-medium text-slate-900 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
+                className="w-full rounded-md border border-slate-200 bg-slate-50 px-1.5 py-2 text-base font-medium text-slate-900 focus:border-blue-500 focus:outline-none sm:px-2 md:py-1 md:text-xs dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
               />
             </div>
           </>
         ) : (
           <>
-            <div className="col-span-2">
+            <div className="col-span-3 sm:col-span-2">
               <input
                 type="number"
+                inputMode="decimal"
                 min={0}
                 step="0.5"
                 value={weightStr}
@@ -1500,20 +1506,21 @@ export function SetRowEditor({
                 onBlur={() => void persist()}
                 onKeyDown={handleInputKeyDown}
                 placeholder="0"
-                className="w-full rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-medium text-slate-900 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
+                className="w-full rounded-md border border-slate-200 bg-slate-50 px-1.5 py-2 text-base font-medium text-slate-900 focus:border-blue-500 focus:outline-none sm:px-2 md:py-1 md:text-xs dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
               />
             </div>
 
             <div className="col-span-2">
               <input
                 type="number"
+                inputMode="numeric"
                 min={0}
                 value={repsStr}
                 onChange={(e) => setRepsStr(e.target.value)}
                 onBlur={() => void persist()}
                 onKeyDown={handleInputKeyDown}
                 placeholder="0"
-                className="w-full rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-medium text-slate-900 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
+                className="w-full rounded-md border border-slate-200 bg-slate-50 px-1.5 py-2 text-base font-medium text-slate-900 focus:border-blue-500 focus:outline-none sm:px-2 md:py-1 md:text-xs dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
               />
             </div>
           </>
@@ -1523,6 +1530,7 @@ export function SetRowEditor({
           <div className="col-span-2">
             <input
               type="number"
+              inputMode="decimal"
               min={5}
               max={10}
               step={0.5}
@@ -1534,7 +1542,7 @@ export function SetRowEditor({
               onBlur={() => void persist()}
               onKeyDown={handleInputKeyDown}
               placeholder="—"
-              className={`w-full rounded-md border bg-slate-50 px-2 py-1 text-xs text-slate-900 focus:border-blue-500 focus:outline-none dark:bg-[#0B0E14] dark:text-slate-100 ${
+              className={`w-full rounded-md border bg-slate-50 px-1.5 py-2 text-base text-slate-900 focus:border-blue-500 focus:outline-none sm:px-2 md:py-1 md:text-xs dark:bg-[#0B0E14] dark:text-slate-100 ${
                 saveError
                   ? "border-rose-500 dark:border-rose-500"
                   : "border-slate-200 dark:border-slate-700"
@@ -1544,12 +1552,12 @@ export function SetRowEditor({
         )}
 
         <div
-          className={`${showRpe ? "col-span-2" : "col-span-4"} flex items-center justify-end gap-1.5`}
+          className={`${showRpe ? "col-span-2" : "col-span-4"} flex items-center justify-end gap-0.5 sm:gap-1.5`}
         >
           {isLivePr && (
             <span
               title="New Personal Record!"
-              className="inline-flex items-center gap-0.5 rounded-full bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-500"
+              className="hidden items-center gap-0.5 rounded-full bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-500 sm:inline-flex"
             >
               <Trophy className="h-2.5 w-2.5" />
               PR
@@ -1558,7 +1566,7 @@ export function SetRowEditor({
           <button
             type="button"
             onClick={() => void toggleComplete()}
-            className={`flex h-7 w-7 items-center justify-center rounded-md transition ${
+            className={`flex h-9 w-9 items-center justify-center rounded-md transition md:h-7 md:w-7 ${
               setRow.isCompleted
                 ? "bg-emerald-600 text-white"
                 : "bg-slate-100 text-slate-400 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700"

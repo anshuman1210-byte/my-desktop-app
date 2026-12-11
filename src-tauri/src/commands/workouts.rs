@@ -1110,7 +1110,9 @@ pub fn workout_upsert_set(
 
 #[tauri::command]
 pub fn workout_finish(
+    app: tauri::AppHandle,
     db: State<'_, Database>,
+    settings_store: State<'_, SettingsStore>,
     workout_id: String,
     notes: Option<String>,
     update_routine: bool,
@@ -1118,7 +1120,7 @@ pub fn workout_finish(
     let now = Utc::now();
     let ended_at_iso = now.to_rfc3339();
 
-    db.with_conn(|conn| {
+    let summary = db.with_conn(|conn| {
         let tx = conn.transaction()?;
 
         let (started_at, routine_id): (String, Option<String>) = tx
@@ -1285,7 +1287,20 @@ pub fn workout_finish(
             workout,
             achieved_prs,
         })
-    })
+    })?;
+
+    // Trigger automatic SQLite snapshot after finishing a workout so both
+    // desktop and mobile (iOS, where apps are suspended instead of closed) stay backed up.
+    if let Ok(settings) = settings_store.get() {
+        if settings.backup.auto_backup_on_close {
+            if let Err(err) = crate::commands::portability::run_sqlite_backup(&app, &db, &settings)
+            {
+                eprintln!("IronLog post-workout auto-backup failed: {err}");
+            }
+        }
+    }
+
+    Ok(summary)
 }
 
 #[tauri::command]

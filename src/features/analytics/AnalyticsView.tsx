@@ -14,6 +14,7 @@ import {
 import { Download, Flame, Search, TrendingUp, Trophy } from "lucide-react";
 import { ipc } from "../../lib/ipc";
 import {
+  downloadOrShareTextFile,
   formatDistance,
   formatDuration,
   formatVolume,
@@ -89,18 +90,17 @@ export function AnalyticsView() {
 
   const exportCsvMut = useMutation({
     mutationFn: ipc.exportWorkoutsCsv,
-    onSuccess: (res) => {
-      const blob = new Blob([res.csvContent], { type: "text/csv;charset=utf-8" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `ironlog-workouts-${new Date().toISOString().slice(0, 10)}.csv`;
-      a.click();
-      URL.revokeObjectURL(url);
-      setExportNotice(
-        `Exported ${res.workoutCount} workouts (${res.rowCount} sets) to CSV.`,
+    onSuccess: async (res) => {
+      const filename = `ironlog-workouts-${new Date().toISOString().slice(0, 10)}.csv`;
+      await downloadOrShareTextFile(
+        res.csvContent,
+        filename,
+        "text/csv;charset=utf-8",
       );
-      window.setTimeout(() => setExportNotice(null), 3500);
+      setExportNotice(
+        `Exported ${res.workoutCount} workouts (${res.rowCount} sets) to CSV (saved to ${res.savedPath}).`,
+      );
+      window.setTimeout(() => setExportNotice(null), 4500);
     },
   });
 

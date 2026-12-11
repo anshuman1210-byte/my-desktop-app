@@ -14,7 +14,7 @@ import {
   Upload,
 } from "lucide-react";
 import { AppSettings, BootstrapInfo, ipc } from "../../lib/ipc";
-import { extractErrorMessage } from "../../lib/units";
+import { downloadOrShareTextFile, extractErrorMessage } from "../../lib/units";
 import { useSettingsStore } from "../../stores/useSettingsStore";
 import { ConfirmDialog } from "../../components/ui/ConfirmDialog";
 
@@ -110,18 +110,12 @@ export function SettingsView({ bootstrap }: { bootstrap?: BootstrapInfo }) {
 
   const exportJsonMut = useMutation({
     mutationFn: ipc.exportFullJson,
-    onSuccess: (res) => {
-      // Trigger local file download in addition to saving inside $APPDATA/backups/
-      const blob = new Blob([res.jsonContent], { type: "application/json" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `ironlog-backup-${new Date().toISOString().slice(0, 10)}.json`;
-      a.click();
-      URL.revokeObjectURL(url);
+    onSuccess: async (res) => {
+      const filename = `ironlog-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      await downloadOrShareTextFile(res.jsonContent, filename, "application/json");
       setErrorMessage(null);
       setStatusMessage(
-        `Exported ${res.workoutCount} workouts, ${res.routineCount} routines, and ${res.measurementCount} measurements to JSON.`,
+        `Exported ${res.workoutCount} workouts, ${res.routineCount} routines, and ${res.measurementCount} measurements to JSON (saved to ${res.savedPath}).`,
       );
       queryClient.invalidateQueries({ queryKey: ["backups"] });
     },
@@ -133,17 +127,16 @@ export function SettingsView({ bootstrap }: { bootstrap?: BootstrapInfo }) {
 
   const exportCsvMut = useMutation({
     mutationFn: ipc.exportWorkoutsCsv,
-    onSuccess: (res) => {
-      const blob = new Blob([res.csvContent], { type: "text/csv;charset=utf-8" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `ironlog-workouts-${new Date().toISOString().slice(0, 10)}.csv`;
-      a.click();
-      URL.revokeObjectURL(url);
+    onSuccess: async (res) => {
+      const filename = `ironlog-workouts-${new Date().toISOString().slice(0, 10)}.csv`;
+      await downloadOrShareTextFile(
+        res.csvContent,
+        filename,
+        "text/csv;charset=utf-8",
+      );
       setErrorMessage(null);
       setStatusMessage(
-        `Exported ${res.workoutCount} workouts (${res.rowCount} sets) to CSV.`,
+        `Exported ${res.workoutCount} workouts (${res.rowCount} sets) to CSV (saved to ${res.savedPath}).`,
       );
       queryClient.invalidateQueries({ queryKey: ["backups"] });
     },
@@ -625,8 +618,8 @@ export function SettingsView({ bootstrap }: { bootstrap?: BootstrapInfo }) {
 
         <div className="mt-4 space-y-3 border-b border-slate-100 pb-4 dark:border-slate-800/70">
           <ToggleRow
-            label="Auto-backup SQLite on app close"
-            description="Automatically snapshot your database whenever IronLog exits"
+            label="Automatic SQLite backups"
+            description="Automatically snapshot your database after finishing a workout and when IronLog exits"
             checked={settings.backup.autoBackupOnClose}
             onChange={(checked) =>
               save({

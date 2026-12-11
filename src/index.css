@@ -8,6 +8,16 @@
   #root {
     height: 100%;
     margin: 0;
+    overscroll-behavior: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  /* Safe-area helpers for iOS notch / Dynamic Island / home indicator */
+  .safe-top {
+    padding-top: env(safe-area-inset-top, 0px);
+  }
+  .safe-bottom {
+    padding-bottom: env(safe-area-inset-bottom, 0px);
   }
 
   ::-webkit-scrollbar {
