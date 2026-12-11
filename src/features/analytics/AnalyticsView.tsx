@@ -23,6 +23,7 @@ import {
   Flame,
   HeartPulse,
   Search,
+  Target,
   TrendingUp,
   Trophy,
   Watch,
@@ -71,6 +72,9 @@ export function AnalyticsView() {
   const [metric, setMetric] = useState<ProgressMetric>("bestE1rmKg");
   const [prCurrentOnly, setPrCurrentOnly] = useState(true);
   const [cardioMetric, setCardioMetric] = useState<"minutes" | "distance">("minutes");
+  const [volumeZonePreset, setVolumeZonePreset] = useState<
+    "maintenance" | "hypertrophy" | "high"
+  >("hypertrophy");
   const [exportNotice, setExportNotice] = useState<string | null>(null);
 
   const overviewQuery = useQuery({
@@ -81,6 +85,11 @@ export function AnalyticsView() {
   const muscleQuery = useQuery({
     queryKey: ["analyticsMuscles", days],
     queryFn: () => ipc.getMuscleVolume(days),
+  });
+
+  const weeklyMuscleQuery = useQuery({
+    queryKey: ["analyticsMuscles", 7],
+    queryFn: () => ipc.getMuscleVolume(7),
   });
 
   const recoveryQuery = useQuery({
@@ -971,6 +980,182 @@ export function AnalyticsView() {
             )}
           </div>
         </div>
+      </section>
+
+      {/* Weekly Sets-Per-Muscle Hypertrophy Targets */}
+      <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800/80 dark:bg-[#131822]">
+        {(() => {
+          const bands = {
+            maintenance: { label: "Maintenance (6–10)", min: 6, max: 10, scaleMax: 18 },
+            hypertrophy: { label: "Hypertrophy (10–20)", min: 10, max: 20, scaleMax: 26 },
+            high: { label: "High Volume (15–25)", min: 15, max: 25, scaleMax: 30 },
+          };
+          const band = bands[volumeZonePreset];
+          const weeklyMuscles = (weeklyMuscleQuery.data ?? [])
+            .filter((m) => m.region !== "cardio")
+            .sort((a, b) => b.effectiveSets - a.effectiveSets);
+
+          const optimalCount = weeklyMuscles.filter(
+            (m) => m.effectiveSets >= band.min && m.effectiveSets <= band.max,
+          ).length;
+          const underCount = weeklyMuscles.filter(
+            (m) => m.effectiveSets > 0 && m.effectiveSets < band.min,
+          ).length;
+          const overCount = weeklyMuscles.filter(
+            (m) => m.effectiveSets > band.max,
+          ).length;
+
+          return (
+            <>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
+                    <Target className="h-4 w-4 text-emerald-500" />
+                    Weekly Volume Targets (Last 7 Days)
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    Compare weekly effective sets per muscle against hypertrophy target bands.
+                  </p>
+                </div>
+
+                <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-[11px] dark:border-slate-800 dark:bg-[#0B0E14]">
+                  {(
+                    [
+                      ["maintenance", "6–10"],
+                      ["hypertrophy", "10–20"],
+                      ["high", "15–25"],
+                    ] as const
+                  ).map(([key, shortLabel]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => setVolumeZonePreset(key)}
+                      className={`rounded-md px-2.5 py-1 font-semibold transition ${
+                        volumeZonePreset === key
+                          ? "bg-emerald-600 text-white"
+                          : "text-slate-500 hover:text-slate-900 dark:hover:text-slate-200"
+                      }`}
+                    >
+                      {shortLabel} sets/wk
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="mt-3 flex flex-wrap items-center gap-3 text-[11px] text-slate-500">
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-2 w-2 rounded-full bg-emerald-500" />
+                  Optimal ({band.min}–{band.max}):{" "}
+                  <strong className="text-slate-800 dark:text-slate-200">
+                    {optimalCount}
+                  </strong>
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-2 w-2 rounded-full bg-amber-500" />
+                  Below target:{" "}
+                  <strong className="text-slate-800 dark:text-slate-200">
+                    {underCount}
+                  </strong>
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-2 w-2 rounded-full bg-rose-500" />
+                  High volume (&gt;{band.max}):{" "}
+                  <strong className="text-slate-800 dark:text-slate-200">
+                    {overCount}
+                  </strong>
+                </span>
+              </div>
+
+              {weeklyMuscles.every((m) => m.effectiveSets === 0) ? (
+                <div className="mt-4">
+                  <EmptyChartState message="Log workouts this week to track your weekly sets against hypertrophy target zones." />
+                </div>
+              ) : (
+                <div className="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                  {weeklyMuscles.map((m) => {
+                    const sets = m.effectiveSets;
+                    const zone =
+                      sets === 0
+                        ? "untrained"
+                        : sets < band.min
+                          ? "low"
+                          : sets <= band.max
+                            ? "optimal"
+                            : "high";
+                    const fillPct = Math.min(100, (sets / band.scaleMax) * 100);
+                    const minLeftPct = (band.min / band.scaleMax) * 100;
+                    const bandWidthPct =
+                      ((band.max - band.min) / band.scaleMax) * 100;
+
+                    const barCls =
+                      zone === "optimal"
+                        ? "bg-emerald-500"
+                        : zone === "high"
+                          ? "bg-rose-500"
+                          : zone === "low"
+                            ? "bg-amber-500"
+                            : "bg-slate-400";
+                    const tagCls =
+                      zone === "optimal"
+                        ? "bg-emerald-500/15 text-emerald-500"
+                        : zone === "high"
+                          ? "bg-rose-500/15 text-rose-500"
+                          : zone === "low"
+                            ? "bg-amber-500/15 text-amber-500"
+                            : "bg-slate-200/70 text-slate-500 dark:bg-slate-800";
+                    const tagText =
+                      zone === "optimal"
+                        ? "Optimal"
+                        : zone === "high"
+                          ? "High"
+                          : zone === "low"
+                            ? `${Math.max(0.5, Math.round((band.min - sets) * 10) / 10)} to go`
+                            : "0 sets";
+
+                    return (
+                      <div
+                        key={`wk-target-${m.muscleId}`}
+                        className="rounded-lg border border-slate-200/80 bg-slate-50 p-3 dark:border-slate-800 dark:bg-[#0B0E14]"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="truncate text-xs font-semibold text-slate-800 dark:text-slate-100">
+                            {m.muscleName}
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-mono text-xs font-bold text-slate-900 dark:text-slate-100">
+                              {sets}
+                            </span>
+                            <span
+                              className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${tagCls}`}
+                            >
+                              {tagText}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="relative mt-2 h-2 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
+                          {/* Shaded optimal zone band */}
+                          <div
+                            title={`Optimal band: ${band.min}–${band.max} sets/week`}
+                            className="absolute inset-y-0 border-x border-emerald-500/50 bg-emerald-500/15"
+                            style={{
+                              left: `${minLeftPct}%`,
+                              width: `${bandWidthPct}%`,
+                            }}
+                          />
+                          <div
+                            className={`relative h-full rounded-full ${barCls}`}
+                            style={{ width: `${fillPct}%` }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </>
+          );
+        })()}
       </section>
 
       {/* Exercise Progression Deep-Dive */}
