@@ -1,7 +1,8 @@
 -- ============================================================================
 -- IronLog Cloud Sync Schema for Supabase
--- Run this entire script ONCE in your Supabase Dashboard -> SQL Editor.
--- Safe to re-run (idempotent).
+-- Safe to re-run (idempotent). Hardened with explicit TO authenticated RLS,
+-- (select auth.uid()) initPlan caching, immutable search_path trigger, and
+-- private per-user Storage bucket policies.
 -- ============================================================================
 
 -- 1. Profile Metadata & Synced Settings
@@ -49,10 +50,11 @@ create table if not exists public.ironlog_entities (
 create index if not exists idx_ironlog_entities_cursor
   on public.ironlog_entities (user_id, profile_id, server_updated_at asc);
 
--- Monotonic server cursor trigger (immune to device clock skew)
+-- Monotonic server cursor trigger (immune to device clock skew & fixed search_path)
 create or replace function public.set_ironlog_server_updated_at()
 returns trigger
 language plpgsql
+set search_path = ''
 as $$
 begin
   new.server_updated_at = now();
@@ -70,25 +72,70 @@ create trigger trg_ironlog_entities_server_ts
 before insert or update on public.ironlog_entities
 for each row execute function public.set_ironlog_server_updated_at();
 
--- 3. Row Level Security (strict per-user isolation)
+-- 3. Explicit Data API Privileges & Row Level Security
+revoke all on public.ironlog_profiles from anon;
+revoke all on public.ironlog_entities from anon;
+grant select, insert, update, delete on public.ironlog_profiles to authenticated;
+grant select, insert, update, delete on public.ironlog_entities to authenticated;
+
 alter table public.ironlog_profiles enable row level security;
 alter table public.ironlog_entities enable row level security;
 
 drop policy if exists "ironlog_profiles_owner_all" on public.ironlog_profiles;
-create policy "ironlog_profiles_owner_all"
-  on public.ironlog_profiles
-  for all
-  using (auth.uid() = user_id)
-  with check (auth.uid() = user_id);
+drop policy if exists "ironlog_profiles_select_own" on public.ironlog_profiles;
+drop policy if exists "ironlog_profiles_insert_own" on public.ironlog_profiles;
+drop policy if exists "ironlog_profiles_update_own" on public.ironlog_profiles;
+drop policy if exists "ironlog_profiles_delete_own" on public.ironlog_profiles;
+
+create policy "ironlog_profiles_select_own"
+  on public.ironlog_profiles for select
+  to authenticated
+  using ((select auth.uid()) = user_id);
+
+create policy "ironlog_profiles_insert_own"
+  on public.ironlog_profiles for insert
+  to authenticated
+  with check ((select auth.uid()) = user_id);
+
+create policy "ironlog_profiles_update_own"
+  on public.ironlog_profiles for update
+  to authenticated
+  using ((select auth.uid()) = user_id)
+  with check ((select auth.uid()) = user_id);
+
+create policy "ironlog_profiles_delete_own"
+  on public.ironlog_profiles for delete
+  to authenticated
+  using ((select auth.uid()) = user_id);
 
 drop policy if exists "ironlog_entities_owner_all" on public.ironlog_entities;
-create policy "ironlog_entities_owner_all"
-  on public.ironlog_entities
-  for all
-  using (auth.uid() = user_id)
-  with check (auth.uid() = user_id);
+drop policy if exists "ironlog_entities_select_own" on public.ironlog_entities;
+drop policy if exists "ironlog_entities_insert_own" on public.ironlog_entities;
+drop policy if exists "ironlog_entities_update_own" on public.ironlog_entities;
+drop policy if exists "ironlog_entities_delete_own" on public.ironlog_entities;
 
--- 4. Private Storage Bucket for Progress Photos
+create policy "ironlog_entities_select_own"
+  on public.ironlog_entities for select
+  to authenticated
+  using ((select auth.uid()) = user_id);
+
+create policy "ironlog_entities_insert_own"
+  on public.ironlog_entities for insert
+  to authenticated
+  with check ((select auth.uid()) = user_id);
+
+create policy "ironlog_entities_update_own"
+  on public.ironlog_entities for update
+  to authenticated
+  using ((select auth.uid()) = user_id)
+  with check ((select auth.uid()) = user_id);
+
+create policy "ironlog_entities_delete_own"
+  on public.ironlog_entities for delete
+  to authenticated
+  using ((select auth.uid()) = user_id);
+
+-- 4. Private Storage Bucket for Progress Photos (SELECT + INSERT + UPDATE + DELETE for upsert support)
 insert into storage.buckets (id, name, public)
 values ('ironlog-photos', 'ironlog-photos', false)
 on conflict (id) do nothing;
@@ -97,38 +144,42 @@ drop policy if exists "ironlog_photos_select_own" on storage.objects;
 create policy "ironlog_photos_select_own"
   on storage.objects
   for select
+  to authenticated
   using (
     bucket_id = 'ironlog-photos'
-    and (storage.foldername(name))[1] = auth.uid()::text
+    and (storage.foldername(name))[1] = (select auth.uid())::text
   );
 
 drop policy if exists "ironlog_photos_insert_own" on storage.objects;
 create policy "ironlog_photos_insert_own"
   on storage.objects
   for insert
+  to authenticated
   with check (
     bucket_id = 'ironlog-photos'
-    and (storage.foldername(name))[1] = auth.uid()::text
+    and (storage.foldername(name))[1] = (select auth.uid())::text
   );
 
 drop policy if exists "ironlog_photos_update_own" on storage.objects;
 create policy "ironlog_photos_update_own"
   on storage.objects
   for update
+  to authenticated
   using (
     bucket_id = 'ironlog-photos'
-    and (storage.foldername(name))[1] = auth.uid()::text
+    and (storage.foldername(name))[1] = (select auth.uid())::text
   )
   with check (
     bucket_id = 'ironlog-photos'
-    and (storage.foldername(name))[1] = auth.uid()::text
+    and (storage.foldername(name))[1] = (select auth.uid())::text
   );
 
 drop policy if exists "ironlog_photos_delete_own" on storage.objects;
 create policy "ironlog_photos_delete_own"
   on storage.objects
   for delete
+  to authenticated
   using (
     bucket_id = 'ironlog-photos'
-    and (storage.foldername(name))[1] = auth.uid()::text
+    and (storage.foldername(name))[1] = (select auth.uid())::text
   );

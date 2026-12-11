@@ -14,6 +14,10 @@ import { ipc } from "../../lib/ipc";
 import { extractErrorMessage } from "../../lib/units";
 import { useSyncStore } from "../../stores/useSyncStore";
 
+const DEFAULT_SUPABASE_URL = (import.meta.env.VITE_SUPABASE_URL as string | undefined) ?? "";
+const DEFAULT_SUPABASE_KEY =
+  (import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY as string | undefined) ?? "";
+
 export function CloudSyncCard() {
   const queryClient = useQueryClient();
   const {
@@ -35,8 +39,8 @@ export function CloudSyncCard() {
     queryFn: ipc.listProfiles,
   });
 
-  const [supabaseUrl, setSupabaseUrl] = useState("");
-  const [supabaseAnonKey, setSupabaseAnonKey] = useState("");
+  const [supabaseUrl, setSupabaseUrl] = useState(DEFAULT_SUPABASE_URL);
+  const [supabaseAnonKey, setSupabaseAnonKey] = useState(DEFAULT_SUPABASE_KEY);
   const [authMode, setAuthMode] = useState<"signin" | "signup">("signin");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -51,8 +55,8 @@ export function CloudSyncCard() {
 
   useEffect(() => {
     if (!config) return;
-    setSupabaseUrl(config.supabaseUrl);
-    setSupabaseAnonKey(config.supabaseAnonKey);
+    setSupabaseUrl(config.supabaseUrl || DEFAULT_SUPABASE_URL);
+    setSupabaseAnonKey(config.supabaseAnonKey || DEFAULT_SUPABASE_KEY);
   }, [config]);
 
   const isSignedIn = Boolean(
