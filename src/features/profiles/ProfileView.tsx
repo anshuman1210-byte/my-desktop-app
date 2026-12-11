@@ -13,6 +13,7 @@ import {
 import { ipc, UserProfile } from "../../lib/ipc";
 import { formatVolume, initialsFor } from "../../lib/units";
 import { useSettingsStore } from "../../stores/useSettingsStore";
+import { useSyncStore } from "../../stores/useSyncStore";
 import { useTimerStore } from "../../stores/useTimerStore";
 import { ConfirmDialog } from "../../components/ui/ConfirmDialog";
 
@@ -67,10 +68,12 @@ export function ProfileView() {
   );
 
   const [draft, setDraft] = useState<UserProfile | null>(null);
+  const [weeklyTargetStr, setWeeklyTargetStr] = useState("4");
 
   useEffect(() => {
     if (activeProfile) {
       setDraft(activeProfile);
+      setWeeklyTargetStr(String(activeProfile.weeklyTargetWorkouts));
     }
   }, [activeProfile]);
 
@@ -87,6 +90,7 @@ export function ProfileView() {
       queryClient.setQueryData(["profiles"], nextReg);
       setSavedBanner(true);
       window.setTimeout(() => setSavedBanner(false), 2000);
+      void useSyncStore.getState().syncInBackground(queryClient);
     },
   });
 
@@ -212,7 +216,12 @@ export function ProfileView() {
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            updateMut.mutate(draft);
+            const parsed = Math.max(
+              1,
+              Math.min(14, Math.round(Number(weeklyTargetStr) || 1)),
+            );
+            setWeeklyTargetStr(String(parsed));
+            updateMut.mutate({ ...draft, weeklyTargetWorkouts: parsed });
           }}
           className="mt-4 space-y-4"
         >
@@ -232,20 +241,31 @@ export function ProfileView() {
 
             <div>
               <label className="block text-xs font-medium text-slate-500">
-                Weekly Workout Target
+                Weekly Workout Target (1–14)
               </label>
               <input
                 type="number"
+                inputMode="numeric"
                 min={1}
                 max={14}
-                value={draft.weeklyTargetWorkouts}
-                onChange={(e) =>
-                  setDraft({
-                    ...draft,
-                    weeklyTargetWorkouts: Math.max(1, Number(e.target.value) || 1),
-                  })
-                }
-                className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
+                value={weeklyTargetStr}
+                onChange={(e) => {
+                  const raw = e.target.value;
+                  setWeeklyTargetStr(raw);
+                  const n = Math.round(Number(raw));
+                  if (raw.trim() !== "" && !Number.isNaN(n) && n >= 1 && n <= 14) {
+                    setDraft({ ...draft, weeklyTargetWorkouts: n });
+                  }
+                }}
+                onBlur={() => {
+                  const clamped = Math.max(
+                    1,
+                    Math.min(14, Math.round(Number(weeklyTargetStr) || 1)),
+                  );
+                  setWeeklyTargetStr(String(clamped));
+                  setDraft({ ...draft, weeklyTargetWorkouts: clamped });
+                }}
+                className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-base text-slate-900 focus:border-blue-500 focus:outline-none md:text-sm dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
               />
             </div>
 
@@ -448,19 +468,24 @@ function CreateProfileModal({
     useState<UserProfile["trainingGoal"]>("hypertrophy");
   const [experienceLevel, setExperienceLevel] =
     useState<UserProfile["experienceLevel"]>("intermediate");
-  const [weeklyTargetWorkouts, setWeeklyTargetWorkouts] = useState(4);
+  const [weeklyTargetStr, setWeeklyTargetStr] = useState("4");
 
   const createMut = useMutation({
-    mutationFn: () =>
-      ipc.createProfile({
+    mutationFn: () => {
+      const clamped = Math.max(
+        1,
+        Math.min(14, Math.round(Number(weeklyTargetStr) || 4)),
+      );
+      return ipc.createProfile({
         name,
         avatarColor,
         bio,
         trainingGoal,
         experienceLevel,
-        weeklyTargetWorkouts,
+        weeklyTargetWorkouts: clamped,
         switchImmediately: true,
-      }),
+      });
+    },
     onSuccess: (res) => onCreated(res.settings),
   });
 
@@ -522,13 +547,19 @@ function CreateProfileModal({
               </label>
               <input
                 type="number"
+                inputMode="numeric"
                 min={1}
                 max={14}
-                value={weeklyTargetWorkouts}
-                onChange={(e) =>
-                  setWeeklyTargetWorkouts(Math.max(1, Number(e.target.value) || 1))
-                }
-                className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs dark:border-slate-700 dark:bg-[#0B0E14]"
+                value={weeklyTargetStr}
+                onChange={(e) => setWeeklyTargetStr(e.target.value)}
+                onBlur={() => {
+                  const clamped = Math.max(
+                    1,
+                    Math.min(14, Math.round(Number(weeklyTargetStr) || 1)),
+                  );
+                  setWeeklyTargetStr(String(clamped));
+                }}
+                className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-base md:text-xs dark:border-slate-700 dark:bg-[#0B0E14]"
               />
             </div>
           </div>
