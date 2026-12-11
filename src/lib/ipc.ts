@@ -380,10 +380,15 @@ export const ipc = {
   getWorkout: (workoutId: string) =>
     invoke<WorkoutDetail>("workout_get", { workoutId }),
   getActiveWorkout: () => invoke<WorkoutDetail | null>("workout_get_active"),
-  startWorkout: (routineId?: string | null, title?: string | null) =>
+  startWorkout: (
+    routineId?: string | null,
+    title?: string | null,
+    deload?: boolean,
+  ) =>
     invoke<WorkoutDetail>("workout_start", {
       routineId: routineId ?? null,
       title: title ?? null,
+      deload: deload ?? false,
     }),
   updateWorkoutMeta: (workoutId: string, title: string, notes: string | null) =>
     invoke<void>("workout_update_meta", { workoutId, title, notes }),
@@ -523,6 +528,7 @@ export const ipc = {
     invoke<PeriodComparison>("analytics_period_comparison", { days: days ?? null }),
   getStrengthStandards: () =>
     invoke<StrengthStandards>("analytics_strength_standards"),
+  getFatigueCheck: () => invoke<FatigueCheck>("analytics_fatigue_check"),
 
   // Measurements & Photos
   listMeasurementMetrics: () =>
@@ -936,6 +942,16 @@ export interface StrengthStandards {
   overallTier: string;
   lifts: StrengthLiftRating[];
   ratios: LiftSymmetryRatio[];
+}
+
+export interface FatigueCheck {
+  consecutiveTrainingWeeks: number;
+  avgRecentRpe: number | null;
+  recentRpeSets: number;
+  recentWeeklySets: number;
+  needsDeload: boolean;
+  level: "fresh" | "building" | "deload_recommended";
+  reason: string;
 }
 
 export interface ExerciseProgressPoint {

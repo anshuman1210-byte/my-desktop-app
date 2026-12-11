@@ -113,6 +113,11 @@ export function AnalyticsView() {
     queryFn: ipc.getStrengthStandards,
   });
 
+  const fatigueQuery = useQuery({
+    queryKey: ["analyticsFatigue"],
+    queryFn: ipc.getFatigueCheck,
+  });
+
   const exercisesQuery = useQuery({
     queryKey: ["exercises", "", "", ""],
     queryFn: () => ipc.searchExercises({}),
@@ -374,6 +379,40 @@ export function AnalyticsView() {
       {exportNotice && (
         <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-xs font-medium text-emerald-500">
           {exportNotice}
+        </div>
+      )}
+
+      {/* Smart Deload & Fatigue Readiness Banner */}
+      {fatigueQuery.data && fatigueQuery.data.consecutiveTrainingWeeks > 0 && (
+        <div
+          className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 text-xs ${
+            fatigueQuery.data.needsDeload
+              ? "border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300"
+              : fatigueQuery.data.level === "building"
+                ? "border-blue-500/30 bg-blue-500/5 text-slate-700 dark:text-slate-200"
+                : "border-emerald-500/30 bg-emerald-500/5 text-slate-700 dark:text-slate-200"
+          }`}
+        >
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-bold uppercase tracking-wider">
+                {fatigueQuery.data.needsDeload
+                  ? "🌿 Deload Recommended"
+                  : fatigueQuery.data.level === "building"
+                    ? "⚡ Productive Training Block"
+                    : "✅ Readiness: Fresh"}
+              </span>
+              <span className="rounded-full bg-black/10 px-2 py-0.5 font-mono text-[10px] font-semibold dark:bg-white/10">
+                {fatigueQuery.data.consecutiveTrainingWeeks}w block
+              </span>
+              {fatigueQuery.data.avgRecentRpe != null && (
+                <span className="rounded-full bg-black/10 px-2 py-0.5 font-mono text-[10px] font-semibold dark:bg-white/10">
+                  14d avg RPE {fatigueQuery.data.avgRecentRpe}
+                </span>
+              )}
+            </div>
+            <p className="mt-1 text-xs opacity-90">{fatigueQuery.data.reason}</p>
+          </div>
         </div>
       )}
 

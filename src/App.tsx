@@ -124,7 +124,8 @@ export default function App() {
   });
 
   const startWorkoutMut = useMutation({
-    mutationFn: (routineId?: string) => ipc.startWorkout(routineId ?? null, null),
+    mutationFn: (opts?: { routineId?: string; deload?: boolean }) =>
+      ipc.startWorkout(opts?.routineId ?? null, null, opts?.deload ?? false),
     onSuccess: (workout) => {
       queryClient.setQueryData(["activeWorkout"], workout);
       setActiveNav("logger");
@@ -524,7 +525,9 @@ export default function App() {
             {activeNav === "logger" && <LoggerView />}
             {activeNav === "routines" && (
               <RoutinesView
-                onStartWorkout={(routineId) => startWorkoutMut.mutate(routineId)}
+                onStartWorkout={(routineId, deload) =>
+                  startWorkoutMut.mutate({ routineId, deload })
+                }
               />
             )}
             {activeNav === "exercises" && <ExercisesView />}
@@ -594,7 +597,7 @@ export default function App() {
           onClose={() => setShowPalette(false)}
           onNavigate={setActiveNav}
           onStartEmptyWorkout={() => startWorkoutMut.mutate(undefined)}
-          onStartRoutine={(routineId) => startWorkoutMut.mutate(routineId)}
+          onStartRoutine={(routineId) => startWorkoutMut.mutate({ routineId })}
           onOpenPlateCalc={() => setShowGlobalPlateCalc(true)}
           onPreviewExercise={(ex) => setPaletteExercise(ex)}
           onSwitchProfile={(profileId) => switchProfileMut.mutate(profileId)}

@@ -189,6 +189,12 @@ export function LoggerView() {
     enabled: !activeQuery.data,
   });
 
+  const fatigueQuery = useQuery({
+    queryKey: ["analyticsFatigue"],
+    queryFn: ipc.getFatigueCheck,
+    enabled: !activeQuery.data,
+  });
+
   useEffect(() => {
     if (!activeQuery.data) return;
     const id = window.setInterval(() => setNowMs(Date.now()), 1000);
@@ -204,7 +210,12 @@ export function LoggerView() {
   };
 
   const startMut = useMutation({
-    mutationFn: (routineId?: string) => ipc.startWorkout(routineId ?? null, null),
+    mutationFn: (arg?: string | { routineId?: string; deload?: boolean }) => {
+      if (typeof arg === "string") {
+        return ipc.startWorkout(arg, null, false);
+      }
+      return ipc.startWorkout(arg?.routineId ?? null, null, arg?.deload ?? false);
+    },
     onSuccess: (data) => {
       queryClient.setQueryData(["activeWorkout"], data);
     },
@@ -451,22 +462,40 @@ export function LoggerView() {
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   {todayRoutines.map((rt) => (
-                    <button
-                      key={rt.id}
-                      type="button"
-                      disabled={startMut.isPending}
-                      onClick={() => startMut.mutate(rt.id)}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white shadow-sm hover:bg-blue-500"
-                    >
-                      <Play className="h-3.5 w-3.5" />
-                      Start {rt.name}
-                    </button>
+                    <div key={rt.id} className="inline-flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={startMut.isPending}
+                        onClick={() => startMut.mutate({ routineId: rt.id, deload: false })}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white shadow-sm hover:bg-blue-500"
+                      >
+                        <Play className="h-3.5 w-3.5" />
+                        Start {rt.name}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={startMut.isPending}
+                        onClick={() => startMut.mutate({ routineId: rt.id, deload: true })}
+                        title="Start as Deload (−25% weight, −1 working set)"
+                        className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-2 text-xs font-semibold text-emerald-600 hover:bg-emerald-500/20 dark:text-emerald-400"
+                      >
+                        Deload
+                      </button>
+                    </div>
                   ))}
                 </div>
               </div>
             </section>
           );
         })()}
+
+        {/* Smart Deload Recommendation Banner */}
+        {fatigueQuery.data?.needsDeload && (
+          <section className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs text-amber-700 dark:text-amber-300">
+            <div className="font-bold">🌿 Deload Week Recommended</div>
+            <p className="mt-0.5 opacity-90">{fatigueQuery.data.reason}</p>
+          </section>
+        )}
 
         {/* Fresh Muscles Readiness Strip */}
         {(() => {

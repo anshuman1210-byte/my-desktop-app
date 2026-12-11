@@ -559,8 +559,10 @@ pub fn workout_start(
     db: State<'_, Database>,
     routine_id: Option<String>,
     title: Option<String>,
+    deload: Option<bool>,
 ) -> AppResult<WorkoutDetailDto> {
     let now = Utc::now().to_rfc3339();
+    let is_deload = deload.unwrap_or(false);
 
     db.with_conn(|conn| {
         // Return existing active workout if one is already in progress
@@ -578,7 +580,7 @@ pub fn workout_start(
         let workout_id = Uuid::now_v7().to_string();
         let tx = conn.transaction()?;
 
-        let resolved_title = if let Some(ref rid) = routine_id {
+        let mut resolved_title = if let Some(ref rid) = routine_id {
             let r_name: String = tx
                 .query_row("SELECT name FROM routines WHERE id = ?1", params![rid], |r| {
                     r.get(0)
@@ -590,6 +592,9 @@ pub fn workout_start(
                 .filter(|t| !t.trim().is_empty())
                 .unwrap_or_else(|| "Evening Workout".to_string())
         };
+        if is_deload && !resolved_title.to_lowercase().contains("deload") {
+            resolved_title = format!("{resolved_title} (Deload)");
+        }
 
         tx.execute(
             "INSERT INTO workouts
@@ -648,7 +653,6 @@ pub fn workout_start(
                 )?;
 
                 struct RoutSet {
-                    set_index: i64,
                     set_type: String,
                     target_weight_kg: Option<f64>,
                     target_reps_min: Option<i64>,
@@ -658,18 +662,17 @@ pub fn workout_start(
                 }
                 let r_sets: Vec<RoutSet> = {
                     let mut stmt = tx.prepare(
-                        "SELECT set_index, set_type, target_weight_kg, target_reps_min, target_duration_s, target_distance_m, target_rpe
+                        "SELECT set_type, target_weight_kg, target_reps_min, target_duration_s, target_distance_m, target_rpe
                          FROM routine_sets WHERE routine_exercise_id = ?1 ORDER BY set_index ASC",
                     )?;
                     let rows = stmt.query_map(params![rex.id], |row| {
                         Ok(RoutSet {
-                            set_index: row.get(0)?,
-                            set_type: row.get(1)?,
-                            target_weight_kg: row.get(2)?,
-                            target_reps_min: row.get(3)?,
-                            target_duration_s: row.get(4)?,
-                            target_distance_m: row.get(5)?,
-                            target_rpe: row.get(6)?,
+                            set_type: row.get(0)?,
+                            target_weight_kg: row.get(1)?,
+                            target_reps_min: row.get(2)?,
+                            target_duration_s: row.get(3)?,
+                            target_distance_m: row.get(4)?,
+                            target_rpe: row.get(5)?,
                         })
                     })?;
                     let mut out = Vec::new();
@@ -679,7 +682,58 @@ pub fn workout_start(
                     out
                 };
 
+                let working_count = r_sets.iter().filter(|s| s.set_type != "warmup").count();
+                let drop_last_working = is_deload && working_count >= 3;
+                let mut seen_working = 0usize;
+
+                // When launching a deload without preset target weights, look up the exercise's
+                // most recent completed working weight so we can auto-fill 75% deload load.
+                let last_weight_kg: Option<f64> = if is_deload {
+                    tx.query_row(
+                        "SELECT ws.weight_kg
+                         FROM workout_sets ws
+                         JOIN workout_exercises we ON we.id = ws.workout_exercise_id
+                         JOIN workouts w ON w.id = we.workout_id
+                         WHERE we.exercise_id = ?1
+                           AND w.status = 'completed'
+                           AND ws.is_completed = 1
+                           AND ws.set_type != 'warmup'
+                           AND ws.weight_kg IS NOT NULL
+                           AND ws.weight_kg > 0
+                         ORDER BY w.started_at DESC, ws.weight_kg DESC
+                         LIMIT 1",
+                        params![rex.exercise_id],
+                        |r| r.get(0),
+                    )
+                    .optional()?
+                } else {
+                    None
+                };
+
+                let mut next_set_index = 0_i64;
                 for rs in r_sets {
+                    let is_working = rs.set_type != "warmup";
+                    if is_working {
+                        seen_working += 1;
+                        if drop_last_working && seen_working == working_count {
+                            continue;
+                        }
+                    }
+
+                    let resolved_weight = if is_deload && is_working {
+                        let base = rs.target_weight_kg.or(last_weight_kg);
+                        base.map(|w| ((w * 0.75) / 2.5).round() * 2.5)
+                            .filter(|&w| w > 0.0)
+                    } else {
+                        rs.target_weight_kg
+                    };
+
+                    let resolved_rpe = if is_deload && is_working {
+                        Some(6.5)
+                    } else {
+                        rs.target_rpe
+                    };
+
                     let ws_id = Uuid::now_v7().to_string();
                     tx.execute(
                         "INSERT INTO workout_sets
@@ -688,15 +742,16 @@ pub fn workout_start(
                         params![
                             ws_id,
                             we_id,
-                            rs.set_index,
+                            next_set_index,
                             rs.set_type,
-                            rs.target_weight_kg,
+                            resolved_weight,
                             rs.target_reps_min,
                             rs.target_duration_s,
                             rs.target_distance_m,
-                            rs.target_rpe
+                            resolved_rpe
                         ],
                     )?;
+                    next_set_index += 1;
                 }
             }
         }

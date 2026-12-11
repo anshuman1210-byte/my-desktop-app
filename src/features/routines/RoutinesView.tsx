@@ -67,7 +67,7 @@ const ROUTINE_SET_TYPE_BADGE: Record<SetType, { label: string; cls: string }> = 
 export function RoutinesView({
   onStartWorkout,
 }: {
-  onStartWorkout: (routineId: string) => void;
+  onStartWorkout: (routineId: string, deload?: boolean) => void;
 }) {
   const queryClient = useQueryClient();
   const settings = useSettingsStore((s) => s.settings);
@@ -551,13 +551,23 @@ export function RoutinesView({
                 </div>
               </div>
 
-              <button
-                onClick={() => onStartWorkout(routine.id)}
-                className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium text-white transition hover:bg-blue-500"
-              >
-                <Play className="h-4 w-4" />
-                Start Workout
-              </button>
+              <div className="mt-4 flex items-center gap-2">
+                <button
+                  onClick={() => onStartWorkout(routine.id, false)}
+                  className="inline-flex flex-1 items-center justify-center gap-2 rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium text-white transition hover:bg-blue-500"
+                >
+                  <Play className="h-4 w-4" />
+                  Start Workout
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onStartWorkout(routine.id, true)}
+                  title="Start as Deload session (−25% weight, −1 working set, RPE 6.5 target)"
+                  className="shrink-0 rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-2.5 py-2 text-xs font-semibold text-emerald-600 transition hover:bg-emerald-500/20 dark:text-emerald-400"
+                >
+                  Deload
+                </button>
+              </div>
             </div>
           ))}
         </div>

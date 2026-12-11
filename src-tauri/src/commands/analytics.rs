@@ -1345,3 +1345,131 @@ pub fn analytics_strength_standards(
         })
     })
 }
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FatigueCheckDto {
+    pub consecutive_training_weeks: i64,
+    pub avg_recent_rpe: Option<f64>,
+    pub recent_rpe_sets: i64,
+    pub recent_weekly_sets: i64,
+    pub needs_deload: bool,
+    pub level: String, // "fresh" | "building" | "deload_recommended"
+    pub reason: String,
+}
+
+#[tauri::command]
+pub fn analytics_fatigue_check(
+    db: State<'_, Database>,
+    settings_store: State<'_, SettingsStore>,
+) -> AppResult<FatigueCheckDto> {
+    let settings = settings_store.get()?;
+    let week_starts_on = settings.analytics.week_starts_on;
+    let now = Utc::now();
+    let cutoff_14d = (now - Duration::days(14)).to_rfc3339();
+    let cutoff_7d = (now - Duration::days(7)).to_rfc3339();
+
+    db.with_conn(|conn| {
+        // 1. Consecutive training weeks (including current week or ending last week)
+        let mut active_weeks: HashSet<NaiveDate> = HashSet::new();
+        {
+            let mut stmt = conn.prepare(
+                "SELECT started_at FROM workouts
+                 WHERE status = 'completed' AND total_working_sets > 0",
+            )?;
+            let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+            for r in rows {
+                if let Ok(dt) = DateTime::parse_from_rfc3339(&r?) {
+                    let d = dt.with_timezone(&Local).date_naive();
+                    active_weeks.insert(week_start_for(d, &week_starts_on));
+                }
+            }
+        }
+
+        let today_local = Local::now().date_naive();
+        let mut cursor_week = week_start_for(today_local, &week_starts_on);
+        if !active_weeks.contains(&cursor_week) {
+            cursor_week -= Duration::days(7);
+        }
+        let mut consecutive_training_weeks = 0_i64;
+        while active_weeks.contains(&cursor_week) {
+            consecutive_training_weeks += 1;
+            cursor_week -= Duration::days(7);
+        }
+
+        // 2. Average RPE over the past 14 days
+        let (avg_recent_rpe, recent_rpe_sets): (Option<f64>, i64) = conn.query_row(
+            "SELECT AVG(ws.rpe), COUNT(ws.rpe)
+             FROM workout_sets ws
+             JOIN workout_exercises we ON ws.workout_exercise_id = we.id
+             JOIN workouts w ON we.workout_id = w.id
+             WHERE w.status = 'completed'
+               AND ws.is_completed = 1
+               AND ws.set_type != 'warmup'
+               AND ws.rpe IS NOT NULL
+               AND w.started_at >= ?1",
+            params![cutoff_14d],
+            |r| Ok((r.get::<_, Option<f64>>(0)?.map(round2), r.get(1)?)),
+        )?;
+
+        // 3. Working sets logged over the past 7 days
+        let recent_weekly_sets: i64 = conn.query_row(
+            "SELECT COALESCE(SUM(total_working_sets), 0)
+             FROM workouts
+             WHERE status = 'completed' AND started_at >= ?1",
+            params![cutoff_7d],
+            |r| r.get(0),
+        )?;
+
+        let high_rpe_fatigue = recent_rpe_sets >= 6 && avg_recent_rpe.unwrap_or(0.0) >= 9.0;
+        let long_block_fatigue = consecutive_training_weeks >= 6
+            || (consecutive_training_weeks >= 4
+                && (avg_recent_rpe.unwrap_or(0.0) >= 8.5 || recent_weekly_sets >= 60));
+
+        let (needs_deload, level, reason) = if high_rpe_fatigue {
+            (
+                true,
+                "deload_recommended".to_string(),
+                format!(
+                    "Your 14-day average RPE is {:.1} across {} sets. A 1-week deload (−25% weight, −1 set) can clear fatigue and spark new PRs.",
+                    avg_recent_rpe.unwrap_or(9.0),
+                    recent_rpe_sets
+                ),
+            )
+        } else if long_block_fatigue {
+            (
+                true,
+                "deload_recommended".to_string(),
+                format!(
+                    "You've trained {} consecutive weeks ({} sets in the last 7d). Consider a light deload week to resensitize muscles and joints.",
+                    consecutive_training_weeks, recent_weekly_sets
+                ),
+            )
+        } else if consecutive_training_weeks >= 3 || avg_recent_rpe.unwrap_or(0.0) >= 8.2 {
+            (
+                false,
+                "building".to_string(),
+                format!(
+                    "Solid productive block ({}w streak, {} sets this week). Keep pushing — plan a deload around week 5–6.",
+                    consecutive_training_weeks, recent_weekly_sets
+                ),
+            )
+        } else {
+            (
+                false,
+                "fresh".to_string(),
+                "Recovery looks fresh — full throttle for progressive overload.".to_string(),
+            )
+        };
+
+        Ok(FatigueCheckDto {
+            consecutive_training_weeks,
+            avg_recent_rpe,
+            recent_rpe_sets,
+            recent_weekly_sets,
+            needs_deload,
+            level,
+            reason,
+        })
+    })
+}
