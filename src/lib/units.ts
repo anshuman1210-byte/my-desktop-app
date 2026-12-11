@@ -288,3 +288,46 @@ export function formatTonnageComparison(volumeKg: number): string | null {
   }
   return null;
 }
+
+export interface RepMaxRow {
+  reps: number;
+  pct: number;
+  weightKg: number;
+}
+
+export interface TrainingPctRow {
+  pct: number;
+  estReps: number;
+  weightKg: number;
+}
+
+export function buildRepMaxTable(e1rmKg: number): {
+  repMaxes: RepMaxRow[];
+  percentages: TrainingPctRow[];
+} {
+  if (!Number.isFinite(e1rmKg) || e1rmKg <= 0) {
+    return { repMaxes: [], percentages: [] };
+  }
+  const repTargets = [1, 3, 5, 8, 10, 12];
+  const repMaxes: RepMaxRow[] = repTargets.map((reps) => {
+    const factor = reps === 1 ? 1 : 1 / (1 + reps / 30);
+    return {
+      reps,
+      pct: Math.round(factor * 100),
+      weightKg: Math.round(e1rmKg * factor * 10) / 10,
+    };
+  });
+
+  const pctTargets = [95, 90, 85, 80, 75, 70, 65];
+  const percentages: TrainingPctRow[] = pctTargets.map((pct) => {
+    const ratio = pct / 100;
+    const estReps = Math.max(1, Math.round(30 * (1 / ratio - 1)));
+    return {
+      pct,
+      estReps,
+      weightKg: Math.round(e1rmKg * ratio * 10) / 10,
+    };
+  });
+
+  return { repMaxes, percentages };
+}

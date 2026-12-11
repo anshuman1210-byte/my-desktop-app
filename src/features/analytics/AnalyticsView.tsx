@@ -31,6 +31,7 @@ import {
 } from "lucide-react";
 import { ipc } from "../../lib/ipc";
 import {
+  buildRepMaxTable,
   downloadOrShareTextFile,
   formatDistance,
   formatDuration,
@@ -1530,6 +1531,32 @@ export function AnalyticsView() {
             </ResponsiveContainer>
           )}
         </div>
+
+        {selectedExType !== "duration" &&
+          selectedExType !== "distance_duration" &&
+          selectedExType !== "bodyweight_reps" &&
+          (progressQuery.data?.allTimeBestE1rmKg ?? 0) > 0 && (
+            <div className="mt-4 rounded-xl border border-slate-200/80 bg-slate-50 p-3.5 dark:border-slate-800 dark:bg-[#0B0E14]">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                Estimated Rep-Max &amp; %1RM Working Weights
+              </div>
+              <div className="mt-2.5 grid grid-cols-3 gap-2 sm:grid-cols-6">
+                {buildRepMaxTable(progressQuery.data!.allTimeBestE1rmKg).repMaxes.map((rm) => (
+                  <div
+                    key={rm.reps}
+                    className="rounded-lg border border-slate-200/70 bg-white px-2.5 py-2 text-center dark:border-slate-800 dark:bg-[#131822]"
+                  >
+                    <div className="text-[10px] font-semibold text-slate-500">
+                      {rm.reps}RM · {rm.pct}%
+                    </div>
+                    <div className="mt-0.5 font-mono text-xs font-bold text-slate-900 dark:text-slate-100">
+                      {formatWeight(rm.weightKg, unit)}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
       </section>
 
       {/* Personal Records Ledger */}

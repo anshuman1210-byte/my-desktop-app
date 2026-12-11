@@ -1678,6 +1678,11 @@ export function LoggerView() {
         <ExerciseHistoryModal
           target={historyTarget}
           distanceUnit={distanceUnit}
+          onLoadPlateCalc={(w) => {
+            setHistoryTarget(null);
+            setPlateCalcWeight(w);
+            setShowPlateCalc(true);
+          }}
           onClose={() => setHistoryTarget(null)}
         />
       )}

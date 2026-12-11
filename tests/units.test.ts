@@ -1,12 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  buildRepMaxTable,
   calculatePlates,
   cmToIn,
   displayDistanceNumber,
   extractErrorMessage,
   formatDuration,
   formatDurationInput,
+  formatTonnageComparison,
   generateWarmupRamp,
   initialsFor,
   inToCm,
@@ -74,4 +76,14 @@ test("utility helpers format local date, initials, and Tauri errors", () => {
   assert.equal(initialsFor("Athlete"), "AT");
   assert.equal(extractErrorMessage({ code: "VALIDATION_ERROR", message: "Bad RPE" }), "Bad RPE");
   assert.equal(extractErrorMessage(null, "Fallback"), "Fallback");
+});
+
+test("buildRepMaxTable and tonnage comparison compute accurate training tables", () => {
+  const table = buildRepMaxTable(100);
+  assert.equal(table.repMaxes[0].reps, 1);
+  assert.equal(table.repMaxes[0].weightKg, 100);
+  assert.equal(table.repMaxes.find((r) => r.reps === 10)?.weightKg, 75);
+  assert.equal(table.percentages.find((p) => p.pct === 80)?.weightKg, 80);
+  assert.equal(formatTonnageComparison(50), null);
+  assert.ok(formatTonnageComparison(12500)?.includes("School Bus"));
 });

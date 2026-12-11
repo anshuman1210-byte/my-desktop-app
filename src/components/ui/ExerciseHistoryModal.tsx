@@ -1,12 +1,14 @@
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Calendar, History, StickyNote, TrendingUp, Trophy, X } from "lucide-react";
+import { Calculator, Calendar, History, StickyNote, TrendingUp, Trophy, X } from "lucide-react";
 import { ExerciseHistorySet, ExerciseSessionHistory, ExerciseType, ipc } from "../../lib/ipc";
 import {
+  buildRepMaxTable,
   formatDistance,
   formatDuration,
   formatVolume,
   formatWeight,
+  kgToLb,
 } from "../../lib/units";
 
 export interface ExerciseHistoryTarget {
@@ -19,6 +21,7 @@ export interface ExerciseHistoryTarget {
 interface ExerciseHistoryModalProps {
   target: ExerciseHistoryTarget;
   distanceUnit: "km" | "mi";
+  onLoadPlateCalc?: (weightDisplay: number) => void;
   onClose: () => void;
 }
 
@@ -64,8 +67,10 @@ function formatShortDate(iso: string): string {
 export function ExerciseHistoryModal({
   target,
   distanceUnit,
+  onLoadPlateCalc,
   onClose,
 }: ExerciseHistoryModalProps) {
+  const [activeTab, setActiveTab] = useState<"history" | "repmax">("history");
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
@@ -219,6 +224,101 @@ export function ExerciseHistoryModal({
           ) : (
             <>
               {/* Summary KPI strip */}
+              {!isCardio && !isBwOnly && stats.bestE1rm != null && stats.bestE1rm > 0 && (
+                <div className="flex rounded-lg border border-slate-200 bg-slate-50 p-1 text-xs dark:border-slate-800 dark:bg-[#0B0E14]">
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab("history")}
+                    className={`flex-1 rounded-md py-1.5 font-semibold transition ${
+                      activeTab === "history"
+                        ? "bg-blue-600 text-white"
+                        : "text-slate-500 hover:text-slate-900 dark:hover:text-slate-200"
+                    }`}
+                  >
+                    Session History ({sessions.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab("repmax")}
+                    className={`flex-1 rounded-md py-1.5 font-semibold transition ${
+                      activeTab === "repmax"
+                        ? "bg-blue-600 text-white"
+                        : "text-slate-500 hover:text-slate-900 dark:hover:text-slate-200"
+                    }`}
+                  >
+                    %1RM &amp; Rep Maxes
+                  </button>
+                </div>
+              )}
+
+              {activeTab === "repmax" && stats.bestE1rm != null && stats.bestE1rm > 0 ? (
+                (() => {
+                  const table = buildRepMaxTable(stats.bestE1rm);
+                  const toDisplay = (kg: number) =>
+                    target.unit === "lb" ? kgToLb(kg) : Math.round(kg * 10) / 10;
+                  return (
+                    <div className="space-y-4">
+                      <div>
+                        <div className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                          Estimated Rep Maxes (from {formatWeight(stats.bestE1rm, target.unit)} e1RM)
+                        </div>
+                        <div className="grid grid-cols-3 gap-2">
+                          {table.repMaxes.map((row) => (
+                            <div
+                              key={row.reps}
+                              className="rounded-xl border border-slate-200 bg-slate-50 p-2.5 text-center dark:border-slate-800 dark:bg-[#0B0E14]"
+                            >
+                              <div className="text-[10px] font-semibold text-slate-500">
+                                {row.reps}RM ({row.pct}%)
+                              </div>
+                              <div className="mt-0.5 font-mono text-sm font-bold text-slate-900 dark:text-slate-100">
+                                {formatWeight(row.weightKg, target.unit)}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div>
+                        <div className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                          Training %1RM Working Weights
+                        </div>
+                        <div className="divide-y divide-slate-100 rounded-xl border border-slate-200 bg-slate-50 dark:divide-slate-800 dark:border-slate-800 dark:bg-[#0B0E14]">
+                          {table.percentages.map((row) => (
+                            <div
+                              key={row.pct}
+                              className="flex items-center justify-between px-3 py-2 text-xs"
+                            >
+                              <div className="flex items-center gap-2.5">
+                                <span className="w-10 font-mono font-bold text-blue-500">
+                                  {row.pct}%
+                                </span>
+                                <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">
+                                  {formatWeight(row.weightKg, target.unit)}
+                                </span>
+                                <span className="text-[11px] text-slate-400">
+                                  ~{row.estReps} reps
+                                </span>
+                              </div>
+                              {onLoadPlateCalc && (
+                                <button
+                                  type="button"
+                                  onClick={() => onLoadPlateCalc(toDisplay(row.weightKg))}
+                                  className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-[10px] font-semibold text-slate-600 hover:border-blue-500 hover:text-blue-500 dark:border-slate-700 dark:bg-[#131822] dark:text-slate-300"
+                                >
+                                  <Calculator className="h-3 w-3" />
+                                  Plates
+                                </button>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })()
+              ) : (
+              <>
               <div className="grid grid-cols-3 gap-2.5">
                 <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 dark:border-slate-800 dark:bg-[#0B0E14]">
                   <p className="text-[10px] font-semibold tracking-wider text-slate-500 uppercase">
@@ -399,6 +499,8 @@ export function ExerciseHistoryModal({
                   </div>
                 ))}
               </div>
+              </>
+              )}
             </>
           )}
         </div>
