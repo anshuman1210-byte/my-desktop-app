@@ -93,6 +93,9 @@ export default function App() {
   const timerDesktopNotification = useSettingsStore(
     (s) => s.settings?.logger.timerDesktopNotification ?? true,
   );
+  const keepScreenAwake = useSettingsStore(
+    (s) => s.settings?.logger.keepScreenAwake ?? false,
+  );
   const timer = useTimerStore();
   const syncConfig = useSyncStore((s) => s.config);
   const syncStatus = useSyncStore((s) => s.status);
@@ -193,6 +196,41 @@ export default function App() {
   }, []);
 
   const activeWorkout = activeWorkoutQuery.data;
+
+  // Keep screen awake during active workouts when enabled (Screen Wake Lock API)
+  useEffect(() => {
+    if (!activeWorkout || !keepScreenAwake) return;
+    const nav = navigator as Navigator & {
+      wakeLock?: { request: (type: "screen") => Promise<{ release: () => Promise<void> }> };
+    };
+    if (!nav.wakeLock) return;
+
+    let sentinel: { release: () => Promise<void> } | null = null;
+    let cancelled = false;
+
+    const acquire = async () => {
+      try {
+        if (!cancelled && document.visibilityState === "visible") {
+          sentinel = await nav.wakeLock!.request("screen");
+        }
+      } catch {
+        // Ignore unsupported/power-saver rejections
+      }
+    };
+
+    void acquire();
+    const onVis = () => {
+      if (document.visibilityState === "visible") {
+        void acquire();
+      }
+    };
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      cancelled = true;
+      document.removeEventListener("visibilitychange", onVis);
+      void sentinel?.release().catch(() => {});
+    };
+  }, [activeWorkout, keepScreenAwake]);
   const registry = profilesQuery.data;
   const activeProfile = registry?.profiles.find(
     (p) => p.id === registry.activeProfileId,

@@ -31,6 +31,9 @@ export function SettingsView({ bootstrap }: { bootstrap?: BootstrapInfo }) {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [restoringBackupName, setRestoringBackupName] = useState<string | null>(null);
   const [platesDraft, setPlatesDraft] = useState("");
+  const [restDraft, setRestDraft] = useState("90");
+  const [barWeightDraft, setBarWeightDraft] = useState("20");
+  const [retentionDraft, setRetentionDraft] = useState("14");
 
   const activeWeightUnit = settings?.units.weight ?? "kg";
   useEffect(() => {
@@ -40,10 +43,23 @@ export function SettingsView({ bootstrap }: { bootstrap?: BootstrapInfo }) {
         ? settings.plateCalculator.availablePlatesLb
         : settings.plateCalculator.availablePlatesKg;
     setPlatesDraft(list.join(", "));
+    setRestDraft(String(settings.logger.defaultRestSeconds));
+    setBarWeightDraft(
+      String(
+        activeWeightUnit === "lb"
+          ? settings.plateCalculator.barWeightLb
+          : settings.plateCalculator.barWeightKg,
+      ),
+    );
+    setRetentionDraft(String(settings.backup.retentionCount));
   }, [
     activeWeightUnit,
     settings?.plateCalculator.availablePlatesKg,
     settings?.plateCalculator.availablePlatesLb,
+    settings?.plateCalculator.barWeightKg,
+    settings?.plateCalculator.barWeightLb,
+    settings?.logger.defaultRestSeconds,
+    settings?.backup.retentionCount,
   ]);
 
   const saveAndSync = async (next: AppSettings, refreshAnalytics = false) => {
@@ -467,20 +483,29 @@ export function SettingsView({ bootstrap }: { bootstrap?: BootstrapInfo }) {
             </div>
             <input
               type="number"
+              inputMode="numeric"
               min={15}
               max={600}
               step={15}
-              value={settings.logger.defaultRestSeconds}
-              onChange={(e) =>
-                save({
-                  ...settings,
-                  logger: {
-                    ...settings.logger,
-                    defaultRestSeconds: Math.max(15, Number(e.target.value) || 90),
-                  },
-                })
-              }
-              className="w-24 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-right text-xs font-medium text-slate-900 dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
+              value={restDraft}
+              onChange={(e) => setRestDraft(e.target.value)}
+              onBlur={() => {
+                const clamped = Math.max(
+                  15,
+                  Math.min(600, Math.round(Number(restDraft) || 90)),
+                );
+                setRestDraft(String(clamped));
+                if (clamped !== settings.logger.defaultRestSeconds) {
+                  void saveAndSync({
+                    ...settings,
+                    logger: {
+                      ...settings.logger,
+                      defaultRestSeconds: clamped,
+                    },
+                  });
+                }
+              }}
+              className="w-24 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-right text-base font-medium text-slate-900 md:text-xs dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
             />
           </div>
 
@@ -489,7 +514,7 @@ export function SettingsView({ bootstrap }: { bootstrap?: BootstrapInfo }) {
             description="Start countdown automatically when you mark a set complete"
             checked={settings.logger.autoStartRestTimer}
             onChange={(checked) =>
-              save({
+              void saveAndSync({
                 ...settings,
                 logger: { ...settings.logger, autoStartRestTimer: checked },
               })
@@ -501,7 +526,7 @@ export function SettingsView({ bootstrap }: { bootstrap?: BootstrapInfo }) {
             description="Play a gentle audio chime when rest time finishes"
             checked={settings.logger.timerSoundEnabled}
             onChange={(checked) =>
-              save({
+              void saveAndSync({
                 ...settings,
                 logger: { ...settings.logger, timerSoundEnabled: checked },
               })
@@ -520,7 +545,7 @@ export function SettingsView({ bootstrap }: { bootstrap?: BootstrapInfo }) {
               ) {
                 void Notification.requestPermission();
               }
-              void save({
+              void saveAndSync({
                 ...settings,
                 logger: { ...settings.logger, timerDesktopNotification: checked },
               });
@@ -532,9 +557,21 @@ export function SettingsView({ bootstrap }: { bootstrap?: BootstrapInfo }) {
             description="Display the Rate of Perceived Exertion (5–10) input in set tables"
             checked={settings.logger.showRpeColumn}
             onChange={(checked) =>
-              save({
+              void saveAndSync({
                 ...settings,
                 logger: { ...settings.logger, showRpeColumn: checked },
+              })
+            }
+          />
+
+          <ToggleRow
+            label="Keep screen awake during workout"
+            description="Prevent your iPhone or Mac screen from sleeping while a workout session is active"
+            checked={settings.logger.keepScreenAwake}
+            onChange={(checked) =>
+              void saveAndSync({
+                ...settings,
+                logger: { ...settings.logger, keepScreenAwake: checked },
               })
             }
           />
@@ -556,16 +593,21 @@ export function SettingsView({ bootstrap }: { bootstrap?: BootstrapInfo }) {
             </label>
             <input
               type="number"
+              inputMode="decimal"
               min={0}
               step={activeWeightUnit === "lb" ? 5 : 2.5}
-              value={
-                activeWeightUnit === "lb"
-                  ? settings.plateCalculator.barWeightLb
-                  : settings.plateCalculator.barWeightKg
-              }
-              onChange={(e) => {
-                const val = Math.max(0, Number(e.target.value) || 0);
-                save({
+              value={barWeightDraft}
+              onChange={(e) => setBarWeightDraft(e.target.value)}
+              onBlur={() => {
+                const parsed = Number(barWeightDraft);
+                const val =
+                  barWeightDraft.trim() === "" || Number.isNaN(parsed)
+                    ? activeWeightUnit === "lb"
+                      ? 45
+                      : 20
+                    : Math.max(0, parsed);
+                setBarWeightDraft(String(val));
+                void saveAndSync({
                   ...settings,
                   plateCalculator:
                     activeWeightUnit === "lb"
@@ -573,7 +615,7 @@ export function SettingsView({ bootstrap }: { bootstrap?: BootstrapInfo }) {
                       : { ...settings.plateCalculator, barWeightKg: val },
                 });
               }}
-              className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-900 dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
+              className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-base font-medium text-slate-900 md:text-xs dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
             />
           </div>
           <div className="sm:col-span-8">
@@ -591,7 +633,7 @@ export function SettingsView({ bootstrap }: { bootstrap?: BootstrapInfo }) {
                   .filter((n) => !Number.isNaN(n) && n > 0)
                   .sort((a, b) => b - a);
                 if (parsed.length === 0) return;
-                save({
+                void saveAndSync({
                   ...settings,
                   plateCalculator:
                     activeWeightUnit === "lb"
@@ -604,7 +646,7 @@ export function SettingsView({ bootstrap }: { bootstrap?: BootstrapInfo }) {
                   ? "45, 35, 25, 10, 5, 2.5"
                   : "25, 20, 15, 10, 5, 2.5, 1.25"
               }
-              className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-900 dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
+              className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-base font-medium text-slate-900 md:text-xs dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
             />
           </div>
         </div>
@@ -628,7 +670,7 @@ export function SettingsView({ bootstrap }: { bootstrap?: BootstrapInfo }) {
             description="Automatically snapshot your database after finishing a workout and when IronLog exits"
             checked={settings.backup.autoBackupOnClose}
             onChange={(checked) =>
-              save({
+              void saveAndSync({
                 ...settings,
                 backup: { ...settings.backup, autoBackupOnClose: checked },
               })
@@ -645,19 +687,28 @@ export function SettingsView({ bootstrap }: { bootstrap?: BootstrapInfo }) {
             </div>
             <input
               type="number"
+              inputMode="numeric"
               min={1}
               max={100}
-              value={settings.backup.retentionCount}
-              onChange={(e) =>
-                save({
-                  ...settings,
-                  backup: {
-                    ...settings.backup,
-                    retentionCount: Math.max(1, Math.min(100, Number(e.target.value) || 14)),
-                  },
-                })
-              }
-              className="w-20 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-right text-xs font-medium text-slate-900 dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
+              value={retentionDraft}
+              onChange={(e) => setRetentionDraft(e.target.value)}
+              onBlur={() => {
+                const clamped = Math.max(
+                  1,
+                  Math.min(100, Math.round(Number(retentionDraft) || 14)),
+                );
+                setRetentionDraft(String(clamped));
+                if (clamped !== settings.backup.retentionCount) {
+                  void saveAndSync({
+                    ...settings,
+                    backup: {
+                      ...settings.backup,
+                      retentionCount: clamped,
+                    },
+                  });
+                }
+              }}
+              className="w-20 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-right text-base font-medium text-slate-900 md:text-xs dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
             />
           </div>
         </div>
