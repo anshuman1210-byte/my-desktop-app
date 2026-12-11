@@ -332,6 +332,22 @@ export interface ExerciseSessionHistory {
   sets: ExerciseHistorySet[];
 }
 
+export interface OverloadRecommendation {
+  exerciseId: string;
+  action: "increase_weight" | "increase_reps" | "hold" | "deload" | "ease_in";
+  readinessScore: number;
+  restDaysExercise: number | null;
+  primaryMuscleName: string | null;
+  primaryMuscleRecoveryPct: number;
+  lastWeightKg: number | null;
+  lastReps: number | null;
+  lastRpe: number | null;
+  suggestedWeightKg: number | null;
+  suggestedReps: number | null;
+  headline: string;
+  reason: string;
+}
+
 export interface UpsertWorkoutSetPayload {
   setId: string;
   setType: SetType;
@@ -510,6 +526,8 @@ export const ipc = {
       exerciseId,
       limit,
     }),
+  getWorkoutOverloadAdvice: (workoutId: string) =>
+    invoke<OverloadRecommendation[]>("workout_overload_advice", { workoutId }),
 
   // Analytics
   getAnalyticsOverview: (days?: number | null) =>

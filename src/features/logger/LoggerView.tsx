@@ -24,6 +24,7 @@ import {
   RotateCcw,
   Search,
   Share2,
+  Sparkles,
   Square,
   StickyNote,
   Timer,
@@ -36,6 +37,7 @@ import {
   ExerciseType,
   GhostSet,
   ipc,
+  OverloadRecommendation,
   SetType,
   WorkoutDetail,
   WorkoutFinishSummary,
@@ -153,6 +155,10 @@ export function LoggerView() {
   );
   const [draggingExId, setDraggingExId] = useState<string | null>(null);
   const [dragOverExId, setDragOverExId] = useState<string | null>(null);
+  const [dismissedOverloadIds, setDismissedOverloadIds] = useState<Record<string, boolean>>(
+    {},
+  );
+  const [appliedOverloadId, setAppliedOverloadId] = useState<string | null>(null);
   const [showFinishModal, setShowFinishModal] = useState(false);
   const [showDiscardConfirm, setShowDiscardConfirm] = useState(false);
   const [deletingHistoryWorkout, setDeletingHistoryWorkout] = useState<{
@@ -203,6 +209,23 @@ export function LoggerView() {
     queryFn: ipc.getFatigueCheck,
     enabled: !activeQuery.data,
   });
+
+  const activeExerciseKey = (activeQuery.data?.exercises ?? [])
+    .map((e) => e.exerciseId)
+    .join(",");
+  const overloadQuery = useQuery({
+    queryKey: ["workoutOverload", activeQuery.data?.id ?? "", activeExerciseKey],
+    queryFn: () => ipc.getWorkoutOverloadAdvice(activeQuery.data!.id),
+    enabled: Boolean(activeQuery.data?.id),
+  });
+
+  const overloadByExercise = useMemo(() => {
+    const map = new Map<string, OverloadRecommendation>();
+    for (const rec of overloadQuery.data ?? []) {
+      map.set(rec.exerciseId, rec);
+    }
+    return map;
+  }, [overloadQuery.data]);
 
   useEffect(() => {
     if (!activeQuery.data) return;
@@ -1443,6 +1466,151 @@ export function LoggerView() {
 
             {!isCollapsed && (
               <>
+            {/* Smart Progressive Overload Coach */}
+            {(() => {
+              const rec = overloadByExercise.get(ex.exerciseId);
+              if (!rec || dismissedOverloadIds[ex.id]) return null;
+
+              const styleByAction: Record<
+                OverloadRecommendation["action"],
+                { wrap: string; pill: string; btn: string }
+              > = {
+                increase_weight: {
+                  wrap: "border-emerald-500/35 bg-emerald-500/10",
+                  pill: "bg-emerald-500/20 text-emerald-600 dark:text-emerald-400",
+                  btn: "bg-emerald-600 text-white hover:bg-emerald-500",
+                },
+                increase_reps: {
+                  wrap: "border-blue-500/35 bg-blue-500/10",
+                  pill: "bg-blue-500/20 text-blue-600 dark:text-blue-400",
+                  btn: "bg-blue-600 text-white hover:bg-blue-500",
+                },
+                hold: {
+                  wrap: "border-amber-500/35 bg-amber-500/10",
+                  pill: "bg-amber-500/20 text-amber-600 dark:text-amber-400",
+                  btn: "bg-amber-600 text-white hover:bg-amber-500",
+                },
+                deload: {
+                  wrap: "border-orange-500/35 bg-orange-500/10",
+                  pill: "bg-orange-500/20 text-orange-600 dark:text-orange-400",
+                  btn: "bg-orange-600 text-white hover:bg-orange-500",
+                },
+                ease_in: {
+                  wrap: "border-violet-500/35 bg-violet-500/10",
+                  pill: "bg-violet-500/20 text-violet-600 dark:text-violet-400",
+                  btn: "bg-violet-600 text-white hover:bg-violet-500",
+                },
+              };
+              const st = styleByAction[rec.action];
+
+              const suggestionLabel =
+                rec.suggestedWeightKg != null && rec.suggestedReps != null
+                  ? `${formatWeight(rec.suggestedWeightKg, exUnit)} × ${rec.suggestedReps}`
+                  : rec.suggestedWeightKg != null
+                    ? formatWeight(rec.suggestedWeightKg, exUnit)
+                    : rec.suggestedReps != null
+                      ? `${rec.suggestedReps} reps`
+                      : null;
+
+              const uncompletedWorking = ex.sets.filter(
+                (s) => !s.isCompleted && s.setType !== "warmup",
+              );
+              const canApply =
+                uncompletedWorking.length > 0 &&
+                (rec.suggestedWeightKg != null || rec.suggestedReps != null);
+
+              return (
+                <div
+                  className={`mt-2.5 rounded-xl border px-3 py-2.5 text-xs ${st.wrap}`}
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span
+                          className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold ${st.pill}`}
+                        >
+                          <Sparkles className="h-2.5 w-2.5" />
+                          {rec.headline}
+                        </span>
+                        <span className="rounded-full bg-black/5 px-2 py-0.5 font-mono text-[10px] font-semibold text-slate-600 dark:bg-white/10 dark:text-slate-300">
+                          Readiness {rec.readinessScore}%
+                        </span>
+                        {rec.restDaysExercise != null && (
+                          <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                            {rec.restDaysExercise < 1
+                              ? `${Math.round(rec.restDaysExercise * 24)}h rest`
+                              : `${rec.restDaysExercise}d rest`}
+                            {rec.primaryMuscleName
+                              ? ` · ${rec.primaryMuscleName} ${rec.primaryMuscleRecoveryPct}%`
+                              : ""}
+                          </span>
+                        )}
+                      </div>
+                      <p className="mt-1 text-[11px] leading-relaxed text-slate-600 dark:text-slate-300">
+                        {rec.reason}
+                      </p>
+                    </div>
+
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {suggestionLabel && canApply && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            for (const s of uncompletedWorking) {
+                              await ipc.upsertWorkoutSet({
+                                setId: s.id,
+                                setType: s.setType,
+                                weightKg:
+                                  ex.exerciseType === "bodyweight_reps"
+                                    ? null
+                                    : (rec.suggestedWeightKg ?? s.weightKg),
+                                reps: rec.suggestedReps ?? s.reps,
+                                durationSeconds: s.durationSeconds,
+                                distanceMeters: s.distanceMeters,
+                                rpe: s.rpe,
+                                isCompleted: s.isCompleted,
+                              });
+                            }
+                            queryClient.invalidateQueries({ queryKey: ["activeWorkout"] });
+                            setAppliedOverloadId(ex.id);
+                            window.setTimeout(() => {
+                              setAppliedOverloadId((curr) =>
+                                curr === ex.id ? null : curr,
+                              );
+                            }, 1800);
+                          }}
+                          title="Fill all uncompleted working sets with this overload suggestion"
+                          className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold shadow-xs transition ${st.btn}`}
+                        >
+                          {appliedOverloadId === ex.id
+                            ? "Applied!"
+                            : `Apply ${suggestionLabel}`}
+                        </button>
+                      )}
+                      {suggestionLabel && !canApply && (
+                        <span className="rounded-lg bg-black/5 px-2 py-1 font-mono text-[11px] font-bold text-slate-700 dark:bg-white/10 dark:text-slate-200">
+                          Target: {suggestionLabel}
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setDismissedOverloadIds((prev) => ({
+                            ...prev,
+                            [ex.id]: true,
+                          }))
+                        }
+                        title="Hide coach tip for this session"
+                        className="rounded p-1 text-slate-400 hover:bg-black/5 hover:text-slate-600 dark:hover:bg-white/10 dark:hover:text-slate-200"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
+
             {/* Progressive Overload Target Bar */}
             {(() => {
               const workingSets = ex.sets.filter((s) => s.setType !== "warmup");

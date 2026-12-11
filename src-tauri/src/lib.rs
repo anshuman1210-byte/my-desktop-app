@@ -101,6 +101,7 @@ pub fn run() {
             commands::workouts::workout_repeat,
             commands::workouts::workout_save_as_routine,
             commands::workouts::workout_exercise_history,
+            commands::workouts::workout_overload_advice,
             commands::analytics::analytics_overview,
             commands::analytics::analytics_muscle_volume,
             commands::analytics::analytics_exercise_progress,

@@ -1,12 +1,16 @@
 use std::collections::{HashMap, HashSet};
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration, Utc};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use tauri::State;
 use uuid::Uuid;
 
 use crate::db::Database;
+use crate::domain::overload_coach::{
+    OverloadInput, OverloadRecommendationDto, RecentExerciseSession, SessionSetSummary,
+    evaluate_overload,
+};
 use crate::domain::pr_engine::{
     calculate_e1rm, recalculate_prs_for_exercises, resolve_bodyweight_kg,
     resolve_effective_weight_kg, round2,
@@ -2075,5 +2079,264 @@ pub fn workout_exercise_history(
         }
 
         Ok(history)
+    })
+}
+
+#[tauri::command]
+pub fn workout_overload_advice(
+    db: State<'_, Database>,
+    settings_store: State<'_, SettingsStore>,
+    workout_id: String,
+) -> AppResult<Vec<OverloadRecommendationDto>> {
+    let settings = settings_store.get()?;
+    let sec_factor = settings.analytics.secondary_muscle_factor;
+    let now = Utc::now();
+    let cutoff_72h = (now - Duration::hours(72)).to_rfc3339();
+
+    db.with_conn(|conn| {
+        let routine_id: Option<String> = conn
+            .query_row(
+                "SELECT routine_id FROM workouts WHERE id = ?1",
+                params![workout_id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten();
+
+        // Distinct exercises currently in this workout
+        let workout_exercises: Vec<(String, String, String)> = {
+            let mut stmt = conn.prepare(
+                "SELECT DISTINCT we.exercise_id, e.exercise_type, e.equipment
+                 FROM workout_exercises we
+                 JOIN exercises e ON e.id = we.exercise_id
+                 WHERE we.workout_id = ?1",
+            )?;
+            let rows = stmt.query_map(params![workout_id], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })?;
+            let mut out = Vec::new();
+            for r in rows {
+                out.push(r?);
+            }
+            out
+        };
+
+        if workout_exercises.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        // 1. Muscle recovery lookup (excluding current in-progress workout)
+        let mut last_trained_map: HashMap<String, String> = HashMap::new();
+        {
+            let mut stmt = conn.prepare(
+                "SELECT em.muscle_group_id, MAX(COALESCE(w.ended_at, w.started_at))
+                 FROM workout_sets ws
+                 JOIN workout_exercises we ON ws.workout_exercise_id = we.id
+                 JOIN workouts w ON we.workout_id = w.id
+                 JOIN exercise_muscles em ON we.exercise_id = em.exercise_id
+                 WHERE w.status = 'completed'
+                   AND w.id != ?1
+                   AND ws.is_completed = 1
+                   AND ws.set_type != 'warmup'
+                 GROUP BY em.muscle_group_id",
+            )?;
+            let rows = stmt.query_map(params![workout_id], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })?;
+            for r in rows {
+                let (mg, ts) = r?;
+                last_trained_map.insert(mg, ts);
+            }
+        }
+
+        let mut sets_72h_map: HashMap<String, f64> = HashMap::new();
+        {
+            let mut stmt = conn.prepare(
+                "SELECT em.muscle_group_id,
+                        SUM(CASE WHEN em.role = 'primary' THEN 1.0 ELSE ?1 END)
+                 FROM workout_sets ws
+                 JOIN workout_exercises we ON ws.workout_exercise_id = we.id
+                 JOIN workouts w ON we.workout_id = w.id
+                 JOIN exercise_muscles em ON we.exercise_id = em.exercise_id
+                 WHERE w.status = 'completed'
+                   AND w.id != ?2
+                   AND ws.is_completed = 1
+                   AND ws.set_type != 'warmup'
+                   AND COALESCE(w.ended_at, w.started_at) >= ?3
+                 GROUP BY em.muscle_group_id",
+            )?;
+            let rows = stmt.query_map(params![sec_factor, workout_id, cutoff_72h], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?))
+            })?;
+            for r in rows {
+                let (mg, sets) = r?;
+                sets_72h_map.insert(mg, sets);
+            }
+        }
+
+        // Primary muscles per exercise
+        let mut primary_muscles_map: HashMap<String, Vec<(String, String)>> = HashMap::new();
+        {
+            let mut stmt = conn.prepare(
+                "SELECT em.exercise_id, mg.id, mg.name
+                 FROM exercise_muscles em
+                 JOIN muscle_groups mg ON mg.id = em.muscle_group_id
+                 WHERE em.role = 'primary'
+                   AND em.exercise_id IN (
+                     SELECT DISTINCT exercise_id FROM workout_exercises WHERE workout_id = ?1
+                   )",
+            )?;
+            let rows = stmt.query_map(params![workout_id], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })?;
+            for r in rows {
+                let (ex_id, mg_id, mg_name) = r?;
+                primary_muscles_map
+                    .entry(ex_id)
+                    .or_default()
+                    .push((mg_id, mg_name));
+            }
+        }
+
+        // Routine rep targets per exercise (first working set range)
+        let mut routine_targets: HashMap<String, (Option<i64>, Option<i64>)> = HashMap::new();
+        if let Some(ref rid) = routine_id {
+            let mut stmt = conn.prepare(
+                "SELECT re.exercise_id, rs.target_reps_min, rs.target_reps_max
+                 FROM routine_sets rs
+                 JOIN routine_exercises re ON re.id = rs.routine_exercise_id
+                 WHERE re.routine_id = ?1 AND rs.set_type != 'warmup'
+                 ORDER BY re.sort_order ASC, rs.set_index ASC",
+            )?;
+            let rows = stmt.query_map(params![rid], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Option<i64>>(1)?,
+                    r.get::<_, Option<i64>>(2)?,
+                ))
+            })?;
+            for r in rows {
+                let (ex_id, rmin, rmax) = r?;
+                routine_targets.entry(ex_id).or_insert((rmin, rmax));
+            }
+        }
+
+        // Last 3 completed sessions per exercise
+        let mut session_stmt = conn.prepare(
+            "SELECT we.id, COALESCE(w.ended_at, w.started_at)
+             FROM workout_exercises we
+             JOIN workouts w ON w.id = we.workout_id
+             WHERE we.exercise_id = ?1
+               AND w.status = 'completed'
+               AND w.id != ?2
+               AND EXISTS (
+                 SELECT 1 FROM workout_sets ws
+                 WHERE ws.workout_exercise_id = we.id
+                   AND ws.is_completed = 1
+                   AND ws.set_type != 'warmup'
+               )
+             ORDER BY w.started_at DESC
+             LIMIT 3",
+        )?;
+
+        let mut set_stmt = conn.prepare(
+            "SELECT weight_kg, reps, rpe, e1rm_kg
+             FROM workout_sets
+             WHERE workout_exercise_id = ?1
+               AND is_completed = 1
+               AND set_type != 'warmup'
+             ORDER BY set_index ASC",
+        )?;
+
+        let mut advice = Vec::new();
+
+        for (ex_id, ex_type, equipment) in workout_exercises {
+            // Compute bottleneck primary muscle recovery %
+            let mut worst_recovery_pct = 100_u32;
+            let mut worst_muscle_name: Option<String> = None;
+            let mut worst_hours_since: Option<f64> = None;
+
+            if let Some(p_muscles) = primary_muscles_map.get(&ex_id) {
+                for (mg_id, mg_name) in p_muscles {
+                    let sets_72h = sets_72h_map.get(mg_id).copied().unwrap_or(0.0);
+                    let hours_since = last_trained_map.get(mg_id).and_then(|ts| {
+                        DateTime::parse_from_rfc3339(ts)
+                            .ok()
+                            .map(|dt| ((now.timestamp() - dt.timestamp()).max(0) as f64) / 3600.0)
+                    });
+                    let rec_pct: u32 = match hours_since {
+                        None => 100,
+                        Some(hours) => {
+                            let target_hours = (36.0 + sets_72h * 4.5).clamp(36.0, 96.0);
+                            ((hours / target_hours) * 100.0).clamp(0.0, 100.0).round() as u32
+                        }
+                    };
+                    if worst_muscle_name.is_none() || rec_pct < worst_recovery_pct {
+                        worst_recovery_pct = rec_pct;
+                        worst_muscle_name = Some(mg_name.clone());
+                        worst_hours_since = hours_since;
+                    }
+                }
+            }
+
+            let session_ids: Vec<(String, String)> = session_stmt
+                .query_map(params![ex_id, workout_id], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+
+            let mut recent_sessions = Vec::with_capacity(session_ids.len());
+            for (we_id, ts) in session_ids {
+                let days_ago = DateTime::parse_from_rfc3339(&ts)
+                    .ok()
+                    .map(|dt| ((now.timestamp() - dt.timestamp()).max(0) as f64) / 86400.0)
+                    .unwrap_or(3.0);
+
+                let working_sets: Vec<SessionSetSummary> = set_stmt
+                    .query_map(params![we_id], |r| {
+                        Ok(SessionSetSummary {
+                            weight_kg: r.get(0)?,
+                            reps: r.get(1)?,
+                            rpe: r.get(2)?,
+                            e1rm_kg: r.get(3)?,
+                        })
+                    })?
+                    .collect::<Result<Vec<_>, _>>()?;
+
+                recent_sessions.push(RecentExerciseSession {
+                    days_ago,
+                    working_sets,
+                });
+            }
+
+            let (target_reps_min, target_reps_max) =
+                routine_targets.get(&ex_id).copied().unwrap_or((None, None));
+
+            let input = OverloadInput {
+                exercise_id: ex_id,
+                exercise_type: ex_type,
+                equipment,
+                primary_muscle_name: worst_muscle_name,
+                primary_muscle_recovery_pct: worst_recovery_pct,
+                primary_muscle_hours_since: worst_hours_since,
+                target_reps_min,
+                target_reps_max,
+                recent_sessions,
+            };
+
+            if let Some(rec) = evaluate_overload(&input) {
+                advice.push(rec);
+            }
+        }
+
+        Ok(advice)
     })
 }
