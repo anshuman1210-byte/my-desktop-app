@@ -43,6 +43,7 @@ export interface AppSettings {
   plateCalculator: PlateCalculatorSettings;
   backup: BackupSettings;
   weeklySchedule?: Record<string, string[]>;
+  pinnedExerciseNotes?: Record<string, string>;
 }
 
 export interface BootstrapInfo {

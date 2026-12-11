@@ -63,6 +63,8 @@ pub struct AppSettings {
     pub backup: BackupSettings,
     #[serde(default)]
     pub weekly_schedule: HashMap<String, Vec<String>>,
+    #[serde(default)]
+    pub pinned_exercise_notes: HashMap<String, String>,
 }
 
 impl Default for AppSettings {
@@ -100,6 +102,7 @@ impl Default for AppSettings {
                 custom_export_dir: None,
             },
             weekly_schedule: HashMap::new(),
+            pinned_exercise_notes: HashMap::new(),
         }
     }
 }

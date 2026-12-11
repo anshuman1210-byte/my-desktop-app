@@ -15,6 +15,7 @@ import {
   Info,
   Link2,
   List,
+  Pin,
   Play,
   Plus,
   RotateCcw,
@@ -83,6 +84,7 @@ const SET_TYPE_BADGE: Record<SetType, { label: string; cls: string }> = {
 export function LoggerView() {
   const queryClient = useQueryClient();
   const settings = useSettingsStore((s) => s.settings);
+  const saveSettings = useSettingsStore((s) => s.save);
   const unit = settings?.units.weight ?? "kg";
   const distanceUnit = settings?.units.distance ?? "km";
   const showRpe = settings?.logger.showRpeColumn ?? true;
@@ -100,6 +102,7 @@ export function LoggerView() {
     initialWorkingWeight: number;
   } | null>(null);
   const [openNotesIds, setOpenNotesIds] = useState<Record<string, boolean>>({});
+  const [openPinnedIds, setOpenPinnedIds] = useState<Record<string, boolean>>({});
   const [showFinishModal, setShowFinishModal] = useState(false);
   const [showDiscardConfirm, setShowDiscardConfirm] = useState(false);
   const [deletingHistoryWorkout, setDeletingHistoryWorkout] = useState<{
@@ -1022,6 +1025,24 @@ export function LoggerView() {
                 <button
                   type="button"
                   onClick={() =>
+                    setOpenPinnedIds((prev) => ({
+                      ...prev,
+                      [ex.id]: !(prev[ex.id] ?? Boolean(settings?.pinnedExerciseNotes?.[ex.exerciseId])),
+                    }))
+                  }
+                  title="Pinned setup note (persists across all future workouts)"
+                  className={`rounded p-1.5 text-xs ${
+                    settings?.pinnedExerciseNotes?.[ex.exerciseId] || openPinnedIds[ex.id]
+                      ? "bg-amber-500/15 text-amber-500"
+                      : "text-slate-400 hover:bg-slate-100 hover:text-amber-500 dark:hover:bg-slate-800"
+                  }`}
+                >
+                  <Pin className="h-3.5 w-3.5" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() =>
                     setOpenNotesIds((prev) => ({ ...prev, [ex.id]: !showNotes }))
                   }
                   title="Exercise notes / setup cues"
@@ -1117,6 +1138,62 @@ export function LoggerView() {
                 )}
               </div>
             )}
+
+            {(() => {
+              const pinnedVal = settings?.pinnedExerciseNotes?.[ex.exerciseId] ?? "";
+              const showPinned = openPinnedIds[ex.id] ?? Boolean(pinnedVal);
+              if (!showPinned) return null;
+              return (
+                <div className="mt-2.5 flex items-center gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5">
+                  <Pin className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+                  <input
+                    type="text"
+                    key={`pinned-${ex.exerciseId}-${pinnedVal}`}
+                    defaultValue={pinnedVal}
+                    placeholder="Pinned note (e.g. seat #3, pulley pin #5 — stays for every workout)..."
+                    onBlur={(e) => {
+                      if (!settings) return;
+                      const next = e.target.value.trim();
+                      if (next === pinnedVal) return;
+                      const nextMap = { ...(settings.pinnedExerciseNotes ?? {}) };
+                      if (next) {
+                        nextMap[ex.exerciseId] = next;
+                      } else {
+                        delete nextMap[ex.exerciseId];
+                      }
+                      void saveSettings({
+                        ...settings,
+                        pinnedExerciseNotes: nextMap,
+                      }).then(() => {
+                        useSyncStore.getState().scheduleSync(queryClient);
+                      });
+                    }}
+                    className="w-full bg-transparent text-xs text-amber-900 placeholder:text-amber-600/70 focus:outline-none dark:text-amber-200 dark:placeholder:text-amber-400/60"
+                  />
+                  {pinnedVal && (
+                    <button
+                      type="button"
+                      title="Unpin note"
+                      onClick={() => {
+                        if (!settings) return;
+                        const nextMap = { ...(settings.pinnedExerciseNotes ?? {}) };
+                        delete nextMap[ex.exerciseId];
+                        setOpenPinnedIds((prev) => ({ ...prev, [ex.id]: false }));
+                        void saveSettings({
+                          ...settings,
+                          pinnedExerciseNotes: nextMap,
+                        }).then(() => {
+                          useSyncStore.getState().scheduleSync(queryClient);
+                        });
+                      }}
+                      className="rounded p-0.5 text-amber-500/70 hover:text-amber-500"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  )}
+                </div>
+              );
+            })()}
 
             {showNotes && (
               <input

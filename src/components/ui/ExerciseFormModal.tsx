@@ -1,9 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
-import { Activity, Dumbbell, Info, Play, X } from "lucide-react";
+import { useQueryClient } from "@tanstack/react-query";
+import { Activity, Dumbbell, Info, Pin, Play, X } from "lucide-react";
 import { getExerciseGuide } from "../../lib/exerciseGuides";
 import { getExerciseThumbDataUrl, hasExerciseRig } from "../../lib/exerciseRigs";
 import { MuscleVolume } from "../../lib/ipc";
 import { formatEquipment, formatExerciseType } from "../../lib/units";
+import { useSettingsStore } from "../../stores/useSettingsStore";
+import { useSyncStore } from "../../stores/useSyncStore";
 import { MuscleHeatmapSvg } from "../../features/analytics/MuscleHeatmapSvg";
 import { ExerciseAnimator } from "./ExerciseAnimator";
 
@@ -75,6 +78,32 @@ export function ExerciseFormModal({
   muscleNameMap?: Map<string, string>;
   onClose: () => void;
 }) {
+  const queryClient = useQueryClient();
+  const settings = useSettingsStore((s) => s.settings);
+  const saveSettings = useSettingsStore((s) => s.save);
+  const currentPinned = settings?.pinnedExerciseNotes?.[exercise.id] ?? "";
+  const [pinnedDraft, setPinnedDraft] = useState(currentPinned);
+  const [pinnedSaved, setPinnedSaved] = useState(false);
+
+  useEffect(() => {
+    setPinnedDraft(currentPinned);
+  }, [currentPinned, exercise.id]);
+
+  const handleSavePinned = async () => {
+    if (!settings) return;
+    const trimmed = pinnedDraft.trim();
+    const nextMap = { ...(settings.pinnedExerciseNotes ?? {}) };
+    if (trimmed) {
+      nextMap[exercise.id] = trimmed;
+    } else {
+      delete nextMap[exercise.id];
+    }
+    await saveSettings({ ...settings, pinnedExerciseNotes: nextMap });
+    useSyncStore.getState().scheduleSync(queryClient);
+    setPinnedSaved(true);
+    window.setTimeout(() => setPinnedSaved(false), 1800);
+  };
+
   const hasRig = hasExerciseRig(exercise.id);
   const hasMuscles =
     (exercise.primaryMuscles?.length ?? 0) > 0 ||
@@ -288,6 +317,44 @@ export function ExerciseFormModal({
                 No form cues saved for this custom exercise yet.
               </p>
             )}
+
+            {/* Pinned Personal Setup Note */}
+            <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-amber-500">
+                  <Pin className="h-3 w-3" />
+                  Pinned Setup Note
+                </span>
+                {pinnedSaved && (
+                  <span className="text-[11px] font-medium text-emerald-500">Saved</span>
+                )}
+              </div>
+              <p className="mt-0.5 text-[11px] text-slate-500">
+                Appears automatically every time you log {exercise.name}.
+              </p>
+              <div className="mt-2 flex gap-2">
+                <input
+                  type="text"
+                  value={pinnedDraft}
+                  onChange={(e) => setPinnedDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      void handleSavePinned();
+                    }
+                  }}
+                  placeholder="e.g. Seat #3, cable pin #5, 1s pause at bottom..."
+                  className="flex-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-amber-500 focus:outline-none dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
+                />
+                <button
+                  type="button"
+                  onClick={() => void handleSavePinned()}
+                  className="rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-400"
+                >
+                  Pin
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       </div>
