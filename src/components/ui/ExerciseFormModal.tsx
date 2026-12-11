@@ -1,7 +1,11 @@
-import { useEffect, useState } from "react";
-import { Dumbbell, Info, Pause, Play, X } from "lucide-react";
-import { getExerciseGifUrl, getExerciseGuide } from "../../lib/exerciseGuides";
+import { useEffect, useMemo, useState } from "react";
+import { Activity, Dumbbell, Info, Play, X } from "lucide-react";
+import { getExerciseGuide } from "../../lib/exerciseGuides";
+import { getExerciseThumbDataUrl, hasExerciseRig } from "../../lib/exerciseRigs";
+import { MuscleVolume } from "../../lib/ipc";
 import { formatEquipment, formatExerciseType } from "../../lib/units";
+import { MuscleHeatmapSvg } from "../../features/analytics/MuscleHeatmapSvg";
+import { ExerciseAnimator } from "./ExerciseAnimator";
 
 export interface ExerciseFormTarget {
   id: string;
@@ -25,24 +29,20 @@ export function ExerciseThumb({
   size?: "sm" | "md";
   onClick?: (e: React.MouseEvent) => void;
 }) {
-  const [imgError, setImgError] = useState(false);
-  const gifUrl = getExerciseGifUrl(exerciseId);
+  const thumbUrl = useMemo(() => getExerciseThumbDataUrl(exerciseId), [exerciseId]);
   const dims = size === "sm" ? "h-9 w-12" : "h-11 w-14";
 
-  const inner =
-    gifUrl && !imgError ? (
-      <img
-        src={gifUrl}
-        alt={`${exerciseName} form animation`}
-        loading="lazy"
-        onError={() => setImgError(true)}
-        className="h-full w-full object-cover"
-      />
-    ) : (
-      <div className="flex h-full w-full items-center justify-center bg-slate-100 text-slate-400 dark:bg-slate-800/80 dark:text-slate-500">
-        <Dumbbell className="h-4 w-4" />
-      </div>
-    );
+  const inner = thumbUrl ? (
+    <img
+      src={thumbUrl}
+      alt={`${exerciseName} movement preview`}
+      className="h-full w-full object-cover"
+    />
+  ) : (
+    <div className="flex h-full w-full items-center justify-center bg-slate-100 text-slate-400 dark:bg-slate-800/80 dark:text-slate-500">
+      <Dumbbell className="h-4 w-4" />
+    </div>
+  );
 
   if (onClick) {
     return (
@@ -50,7 +50,7 @@ export function ExerciseThumb({
         type="button"
         onClick={onClick}
         title={`View ${exerciseName} movement & form guide`}
-        className={`${dims} shrink-0 overflow-hidden rounded-lg border border-slate-200 bg-[#0D1117] transition hover:border-blue-500/70 hover:ring-2 hover:ring-blue-500/20 dark:border-slate-800`}
+        className={`${dims} shrink-0 overflow-hidden rounded-lg border border-slate-200 bg-[#080C14] transition hover:border-blue-500/70 hover:ring-2 hover:ring-blue-500/20 dark:border-slate-800`}
       >
         {inner}
       </button>
@@ -59,7 +59,7 @@ export function ExerciseThumb({
 
   return (
     <div
-      className={`${dims} shrink-0 overflow-hidden rounded-lg border border-slate-200 bg-[#0D1117] dark:border-slate-800`}
+      className={`${dims} shrink-0 overflow-hidden rounded-lg border border-slate-200 bg-[#080C14] dark:border-slate-800`}
     >
       {inner}
     </div>
@@ -75,10 +75,18 @@ export function ExerciseFormModal({
   muscleNameMap?: Map<string, string>;
   onClose: () => void;
 }) {
-  const [imgError, setImgError] = useState(false);
-  const [paused, setPaused] = useState(false);
-  const gifUrl = getExerciseGifUrl(exercise.id);
+  const hasRig = hasExerciseRig(exercise.id);
+  const hasMuscles =
+    (exercise.primaryMuscles?.length ?? 0) > 0 ||
+    (exercise.secondaryMuscles?.length ?? 0) > 0;
+  const [stageTab, setStageTab] = useState<"motion" | "muscles">(
+    hasRig ? "motion" : "muscles",
+  );
   const guide = getExerciseGuide(exercise.id);
+
+  useEffect(() => {
+    setStageTab(hasRig ? "motion" : "muscles");
+  }, [exercise.id, hasRig]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -98,17 +106,47 @@ export function ExerciseFormModal({
       .map((s) => s.charAt(0).toUpperCase() + s.slice(1))
       .join(" ");
 
+  // Map primary (100% intensity) & secondary (35% intensity) muscles onto the anatomical heatmap
+  const targetMuscleVolumes = useMemo<MuscleVolume[]>(() => {
+    const map = new Map<string, MuscleVolume>();
+    for (const id of exercise.secondaryMuscles ?? []) {
+      map.set(id, {
+        muscleId: id,
+        muscleName: labelMuscle(id),
+        region: "",
+        bodySide: "both",
+        effectiveSets: 0.35,
+        primarySets: 0,
+        secondarySets: 1,
+        totalVolumeKg: 0,
+      });
+    }
+    for (const id of exercise.primaryMuscles ?? []) {
+      map.set(id, {
+        muscleId: id,
+        muscleName: labelMuscle(id),
+        region: "",
+        bodySide: "both",
+        effectiveSets: 1.0,
+        primarySets: 1,
+        secondarySets: 0,
+        totalVolumeKg: 0,
+      });
+    }
+    return [...map.values()];
+  }, [exercise.primaryMuscles, exercise.secondaryMuscles, muscleNameMap]);
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 backdrop-blur-xs"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-lg overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-[#131822]"
+        className="flex max-h-[90dvh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-[#131822]"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="flex items-start justify-between gap-3 border-b border-slate-200 px-5 py-4 dark:border-slate-800">
+        <div className="flex shrink-0 items-start justify-between gap-3 border-b border-slate-200 px-5 py-4 dark:border-slate-800">
           <div className="min-w-0">
             <h2 className="truncate text-lg font-semibold text-slate-900 dark:text-slate-100">
               {exercise.name}
@@ -137,111 +175,120 @@ export function ExerciseFormModal({
           </button>
         </div>
 
-        {/* Animated GIF Stage */}
-        <div className="relative bg-[#0D1117]">
-          {gifUrl && !imgError ? (
-            <div className="relative flex aspect-4/3 w-full items-center justify-center overflow-hidden">
-              {!paused ? (
-                <img
-                  src={gifUrl}
-                  alt={`${exercise.name} movement animation`}
-                  onError={() => setImgError(true)}
-                  className="h-full w-full object-contain"
-                />
-              ) : (
-                <div className="flex flex-col items-center gap-2 text-slate-400">
-                  <Pause className="h-8 w-8 text-blue-400" />
-                  <span className="text-xs">Animation paused</span>
-                </div>
-              )}
-
-              <div className="absolute bottom-3 left-3 flex items-center gap-1.5 rounded-full bg-slate-950/75 px-2.5 py-1 text-[11px] font-medium text-slate-200 backdrop-blur-xs">
-                <span className="h-2 w-2 rounded-full bg-blue-500" />
-                Active muscle highlighted
-              </div>
-
+        {/* Scrollable Modal Body */}
+        <div className="flex-1 overflow-y-auto">
+          {/* Stage Mode Tabs (when both motion rig and muscle map are available) */}
+          {hasRig && hasMuscles && (
+            <div className="flex items-center gap-1 border-b border-slate-800 bg-[#0B101B] px-4 py-2">
               <button
                 type="button"
-                onClick={() => setPaused((p) => !p)}
-                className="absolute bottom-3 right-3 inline-flex items-center gap-1 rounded-full bg-slate-950/75 px-2.5 py-1 text-[11px] font-medium text-slate-200 backdrop-blur-xs hover:bg-slate-900"
+                onClick={() => setStageTab("motion")}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                  stageTab === "motion"
+                    ? "bg-blue-600 text-white"
+                    : "text-slate-400 hover:bg-slate-800/80 hover:text-slate-200"
+                }`}
               >
-                {paused ? (
-                  <>
-                    <Play className="h-3 w-3" /> Resume
-                  </>
-                ) : (
-                  <>
-                    <Pause className="h-3 w-3" /> Pause
-                  </>
-                )}
+                <Play className="h-3.5 w-3.5" />
+                Movement Guide
+              </button>
+              <button
+                type="button"
+                onClick={() => setStageTab("muscles")}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                  stageTab === "muscles"
+                    ? "bg-blue-600 text-white"
+                    : "text-slate-400 hover:bg-slate-800/80 hover:text-slate-200"
+                }`}
+              >
+                <Activity className="h-3.5 w-3.5" />
+                Target Muscles
               </button>
             </div>
+          )}
+
+          {/* HD Interactive Movement Stage OR Target Muscle Anatomy Map */}
+          {stageTab === "motion" && hasRig ? (
+            <ExerciseAnimator exerciseId={exercise.id} />
+          ) : hasMuscles ? (
+            <div className="bg-slate-50 px-5 py-4 dark:bg-[#0B101B]">
+              <MuscleHeatmapSvg muscles={targetMuscleVolumes} />
+              <div className="mt-2 flex items-center justify-center gap-4 text-[11px] text-slate-500">
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-2.5 w-2.5 rounded-xs bg-[#1D4ED8]" />
+                  Primary Target
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-2.5 w-2.5 rounded-xs bg-[#60A5FA]" />
+                  Secondary Synergist
+                </span>
+              </div>
+            </div>
           ) : (
-            <div className="flex aspect-16/9 w-full flex-col items-center justify-center gap-2 text-slate-400">
+            <div className="flex aspect-16/9 w-full flex-col items-center justify-center gap-2 bg-[#080C14] text-slate-400">
               <Dumbbell className="h-10 w-10 text-slate-600" />
               <span className="text-xs text-slate-500">
-                Custom exercise — no built-in animation
+                Custom exercise — add muscle groups to preview target anatomy
               </span>
             </div>
           )}
-        </div>
 
-        {/* Muscles & Form Cues */}
-        <div className="space-y-4 p-5">
-          {((exercise.primaryMuscles && exercise.primaryMuscles.length > 0) ||
-            (exercise.secondaryMuscles && exercise.secondaryMuscles.length > 0)) && (
-            <div className="flex flex-wrap items-center gap-1.5">
-              {(exercise.primaryMuscles ?? []).map((mg) => (
-                <span
-                  key={`p-${mg}`}
-                  className="rounded-md bg-blue-500/15 px-2 py-0.5 text-xs font-medium text-blue-600 dark:text-blue-400"
-                >
-                  Primary: {labelMuscle(mg)}
-                </span>
-              ))}
-              {(exercise.secondaryMuscles ?? []).map((mg) => (
-                <span
-                  key={`s-${mg}`}
-                  className="rounded-md bg-slate-100 px-2 py-0.5 text-xs text-slate-600 dark:bg-slate-800 dark:text-slate-400"
-                >
-                  {labelMuscle(mg)}
-                </span>
-              ))}
-            </div>
-          )}
+          {/* Muscles & Form Cues */}
+          <div className="space-y-4 p-5">
+            {hasMuscles && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(exercise.primaryMuscles ?? []).map((mg) => (
+                  <span
+                    key={`p-${mg}`}
+                    className="rounded-md bg-blue-500/15 px-2 py-0.5 text-xs font-medium text-blue-600 dark:text-blue-400"
+                  >
+                    Primary: {labelMuscle(mg)}
+                  </span>
+                ))}
+                {(exercise.secondaryMuscles ?? []).map((mg) => (
+                  <span
+                    key={`s-${mg}`}
+                    className="rounded-md bg-slate-100 px-2 py-0.5 text-xs text-slate-600 dark:bg-slate-800 dark:text-slate-400"
+                  >
+                    {labelMuscle(mg)}
+                  </span>
+                ))}
+              </div>
+            )}
 
-          {guide ? (
-            <div className="space-y-2.5 rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-xs leading-relaxed dark:border-slate-800 dark:bg-[#0B0E14]">
-              <div>
-                <span className="font-semibold text-slate-900 dark:text-slate-100">
-                  1. Setup:{" "}
-                </span>
-                <span className="text-slate-600 dark:text-slate-300">{guide.setup}</span>
+            {guide ? (
+              <div className="space-y-2.5 rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-xs leading-relaxed dark:border-slate-800 dark:bg-[#0B0E14]">
+                <div>
+                  <span className="font-semibold text-slate-900 dark:text-slate-100">
+                    1. Setup:{" "}
+                  </span>
+                  <span className="text-slate-600 dark:text-slate-300">{guide.setup}</span>
+                </div>
+                <div>
+                  <span className="font-semibold text-slate-900 dark:text-slate-100">
+                    2. Movement:{" "}
+                  </span>
+                  <span className="text-slate-600 dark:text-slate-300">
+                    {guide.execution}
+                  </span>
+                </div>
+                <div className="flex items-start gap-1.5 rounded-lg bg-blue-500/10 p-2 text-blue-700 dark:text-blue-300">
+                  <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  <span>
+                    <strong>Form cue:</strong> {guide.cue}
+                  </span>
+                </div>
               </div>
-              <div>
-                <span className="font-semibold text-slate-900 dark:text-slate-100">
-                  2. Movement:{" "}
-                </span>
-                <span className="text-slate-600 dark:text-slate-300">
-                  {guide.execution}
-                </span>
+            ) : exercise.instructions ? (
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-xs leading-relaxed text-slate-600 dark:border-slate-800 dark:bg-[#0B0E14] dark:text-slate-300">
+                {exercise.instructions}
               </div>
-              <div className="flex items-start gap-1.5 rounded-lg bg-blue-500/10 p-2 text-blue-700 dark:text-blue-300">
-                <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                <span>
-                  <strong>Form cue:</strong> {guide.cue}
-                </span>
-              </div>
-            </div>
-          ) : exercise.instructions ? (
-            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-xs leading-relaxed text-slate-600 dark:border-slate-800 dark:bg-[#0B0E14] dark:text-slate-300">
-              {exercise.instructions}
-            </div>
-          ) : (
-            <p className="text-xs text-slate-500">
-              No form cues saved for this custom exercise yet.
-            </p>
-          )}
+            ) : (
+              <p className="text-xs text-slate-500">
+                No form cues saved for this custom exercise yet.
+              </p>
+            )}
+          </div>
         </div>
       </div>
     </div>
