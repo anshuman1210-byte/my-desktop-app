@@ -1,4 +1,4 @@
-use chrono::{DateTime, Datelike, Duration, Utc};
+use chrono::{DateTime, Datelike, Duration, Local};
 use serde::{Deserialize, Serialize};
 use tauri::State;
 
@@ -121,14 +121,18 @@ pub fn profile_delete(
 }
 
 #[tauri::command]
-pub fn profile_get_stats(db: State<'_, Database>) -> AppResult<ProfileStatsDto> {
-    let today = Utc::now().date_naive();
-    let offset = today.weekday().num_days_from_monday() as i64;
-    let week_start = (today - Duration::days(offset))
-        .and_hms_opt(0, 0, 0)
-        .unwrap()
-        .and_utc()
-        .to_rfc3339();
+pub fn profile_get_stats(
+    db: State<'_, Database>,
+    settings_store: State<'_, SettingsStore>,
+) -> AppResult<ProfileStatsDto> {
+    let settings = settings_store.get()?;
+    let today = Local::now().date_naive();
+    let offset = if settings.analytics.week_starts_on == "sunday" {
+        today.weekday().num_days_from_sunday() as i64
+    } else {
+        today.weekday().num_days_from_monday() as i64
+    };
+    let week_start_date = today - Duration::days(offset);
 
     db.with_conn(|conn| {
         let (total_workouts, total_volume_kg, total_working_sets): (i64, f64, i64) = conn
@@ -140,13 +144,15 @@ pub fn profile_get_stats(db: State<'_, Database>) -> AppResult<ProfileStatsDto> 
             )?;
 
         let mut stmt = conn.prepare(
-            "SELECT started_at FROM workouts WHERE status = 'completed' AND started_at >= ?1",
+            "SELECT started_at FROM workouts WHERE status = 'completed'",
         )?;
-        let rows = stmt.query_map([&week_start], |r| r.get::<_, String>(0))?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
         let mut workouts_this_week = 0_i64;
         for r in rows {
-            if DateTime::parse_from_rfc3339(&r?).is_ok() {
-                workouts_this_week += 1;
+            if let Ok(dt) = DateTime::parse_from_rfc3339(&r?) {
+                if dt.with_timezone(&Local).date_naive() >= week_start_date {
+                    workouts_this_week += 1;
+                }
             }
         }
 

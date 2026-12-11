@@ -2,6 +2,7 @@ use serde::Serialize;
 use tauri::State;
 
 use crate::db::Database;
+use crate::domain::pr_engine::recalculate_all_e1rms_and_prs;
 use crate::error::AppResult;
 use crate::io::settings::{AppSettings, SettingsStore};
 
@@ -23,10 +24,17 @@ pub fn settings_get(store: State<'_, SettingsStore>) -> AppResult<AppSettings> {
 
 #[tauri::command]
 pub fn settings_update(
+    db: State<'_, Database>,
     store: State<'_, SettingsStore>,
     settings: AppSettings,
 ) -> AppResult<AppSettings> {
-    store.save(settings)
+    let previous = store.get()?;
+    let saved = store.save(settings)?;
+    if previous.analytics.e1rm_formula != saved.analytics.e1rm_formula {
+        let formula = saved.analytics.e1rm_formula.clone();
+        db.with_conn(|conn| recalculate_all_e1rms_and_prs(conn, &formula))?;
+    }
+    Ok(saved)
 }
 
 #[tauri::command]

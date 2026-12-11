@@ -1,5 +1,5 @@
-import { useMemo, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useEffect, useMemo, useState } from "react";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import {
   Area,
   AreaChart,
@@ -11,7 +11,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { Flame, TrendingUp, Trophy } from "lucide-react";
+import { Download, Flame, Search, TrendingUp, Trophy } from "lucide-react";
 import { ipc } from "../../lib/ipc";
 import { formatDuration, formatVolume, formatWeight, kgToLb } from "../../lib/units";
 import { useSettingsStore } from "../../stores/useSettingsStore";
@@ -28,13 +28,18 @@ const RANGES: { label: string; days: number | null }[] = [
 type ProgressMetric = "bestE1rmKg" | "maxWeightKg" | "sessionVolumeKg" | "bestSetVolumeKg";
 
 export function AnalyticsView() {
-  const unit = useSettingsStore((s) => s.settings?.units.weight ?? "kg");
+  const settings = useSettingsStore((s) => s.settings);
+  const unit = settings?.units.weight ?? "kg";
+  const secondaryFactor = settings?.analytics.secondaryMuscleFactor ?? 0.5;
   const [days, setDays] = useState<number | null>(90);
   const [selectedExerciseId, setSelectedExerciseId] = useState<string>(
     "ex-barbell-bench-press",
   );
+  const [hasAutoPicked, setHasAutoPicked] = useState(false);
+  const [exerciseSearch, setExerciseSearch] = useState("");
   const [metric, setMetric] = useState<ProgressMetric>("bestE1rmKg");
   const [prCurrentOnly, setPrCurrentOnly] = useState(true);
+  const [exportNotice, setExportNotice] = useState<string | null>(null);
 
   const overviewQuery = useQuery({
     queryKey: ["analyticsOverview", days],
@@ -49,6 +54,39 @@ export function AnalyticsView() {
   const exercisesQuery = useQuery({
     queryKey: ["exercises", "", "", ""],
     queryFn: () => ipc.searchExercises({}),
+  });
+
+  const loggedExercisesQuery = useQuery({
+    queryKey: ["analyticsLoggedExercises"],
+    queryFn: ipc.getLoggedExercises,
+  });
+
+  useEffect(() => {
+    const logged = loggedExercisesQuery.data;
+    if (!hasAutoPicked && logged && logged.length > 0) {
+      const hasDefault = logged.some((e) => e.exerciseId === selectedExerciseId);
+      if (!hasDefault) {
+        setSelectedExerciseId(logged[0].exerciseId);
+      }
+      setHasAutoPicked(true);
+    }
+  }, [loggedExercisesQuery.data, hasAutoPicked, selectedExerciseId]);
+
+  const exportCsvMut = useMutation({
+    mutationFn: ipc.exportWorkoutsCsv,
+    onSuccess: (res) => {
+      const blob = new Blob([res.csvContent], { type: "text/csv;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `ironlog-workouts-${new Date().toISOString().slice(0, 10)}.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+      setExportNotice(
+        `Exported ${res.workoutCount} workouts (${res.rowCount} sets) to CSV.`,
+      );
+      window.setTimeout(() => setExportNotice(null), 3500);
+    },
   });
 
   const progressQuery = useQuery({
@@ -88,7 +126,7 @@ export function AnalyticsView() {
     [progressQuery.data, metric, unit],
   );
 
-  // Build last 112 days (16 weeks) grid for consistency heatmap
+  // Build last 112 days (16 weeks) grid for consistency heatmap in local timezone
   const calendarDays = useMemo(() => {
     const map = new Map<string, number>();
     for (const d of overview?.consistencyDays ?? []) {
@@ -97,9 +135,11 @@ export function AnalyticsView() {
     const today = new Date();
     const cells: { date: string; count: number }[] = [];
     for (let i = 111; i >= 0; i--) {
-      const dt = new Date(today);
-      dt.setDate(today.getDate() - i);
-      const iso = dt.toISOString().slice(0, 10);
+      const dt = new Date(today.getFullYear(), today.getMonth(), today.getDate() - i);
+      const yyyy = dt.getFullYear();
+      const mm = String(dt.getMonth() + 1).padStart(2, "0");
+      const dd = String(dt.getDate()).padStart(2, "0");
+      const iso = `${yyyy}-${mm}-${dd}`;
       cells.push({ date: iso, count: map.get(iso) ?? 0 });
     }
     return cells;
@@ -107,6 +147,50 @@ export function AnalyticsView() {
 
   const activeMuscles = muscles.filter((m) => m.effectiveSets > 0);
   const maxMuscleSets = Math.max(1, ...activeMuscles.map((m) => m.effectiveSets));
+
+  const splitBalance = useMemo(() => {
+    const buckets = {
+      upper_push: 0,
+      upper_pull: 0,
+      legs: 0,
+      core_cardio: 0,
+    };
+    for (const m of muscles) {
+      if (m.region === "upper_push") buckets.upper_push += m.effectiveSets;
+      else if (m.region === "upper_pull") buckets.upper_pull += m.effectiveSets;
+      else if (m.region === "legs") buckets.legs += m.effectiveSets;
+      else buckets.core_cardio += m.effectiveSets;
+    }
+    const total =
+      buckets.upper_push + buckets.upper_pull + buckets.legs + buckets.core_cardio;
+    const pushPullRatio =
+      buckets.upper_pull > 0
+        ? Math.round((buckets.upper_push / buckets.upper_pull) * 100) / 100
+        : null;
+    return {
+      total,
+      pushPullRatio,
+      segments: [
+        { key: "push", label: "Upper Push", sets: Math.round(buckets.upper_push * 10) / 10, color: "bg-blue-500" },
+        { key: "pull", label: "Upper Pull", sets: Math.round(buckets.upper_pull * 10) / 10, color: "bg-emerald-500" },
+        { key: "legs", label: "Legs", sets: Math.round(buckets.legs * 10) / 10, color: "bg-amber-500" },
+        { key: "core", label: "Core & Cardio", sets: Math.round(buckets.core_cardio * 10) / 10, color: "bg-violet-500" },
+      ],
+    };
+  }, [muscles]);
+
+  const { filteredLoggedExercises, filteredOtherExercises } = useMemo(() => {
+    const logged = loggedExercisesQuery.data ?? [];
+    const loggedIds = new Set(logged.map((l) => l.exerciseId));
+    const q = exerciseSearch.trim().toLowerCase();
+    const fLogged = q
+      ? logged.filter((e) => e.exerciseName.toLowerCase().includes(q))
+      : logged;
+    const fOthers = (exercisesQuery.data ?? []).filter(
+      (e) => !loggedIds.has(e.id) && (!q || e.name.toLowerCase().includes(q)),
+    );
+    return { filteredLoggedExercises: fLogged, filteredOtherExercises: fOthers };
+  }, [loggedExercisesQuery.data, exercisesQuery.data, exerciseSearch]);
 
   return (
     <div className="mx-auto max-w-6xl space-y-6 pb-10">
@@ -121,22 +205,40 @@ export function AnalyticsView() {
           </p>
         </div>
 
-        <div className="flex rounded-lg border border-slate-200 bg-white p-1 dark:border-slate-800 dark:bg-[#131822]">
-          {RANGES.map((r) => (
-            <button
-              key={r.label}
-              onClick={() => setDays(r.days)}
-              className={`rounded-md px-3 py-1 text-xs font-semibold transition ${
-                days === r.days
-                  ? "bg-blue-600 text-white"
-                  : "text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200"
-              }`}
-            >
-              {r.label}
-            </button>
-          ))}
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={exportCsvMut.isPending}
+            onClick={() => exportCsvMut.mutate()}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:border-blue-500/50 hover:text-blue-600 dark:border-slate-800 dark:bg-[#131822] dark:text-slate-200"
+          >
+            <Download className="h-3.5 w-3.5" />
+            {exportCsvMut.isPending ? "Exporting..." : "Export CSV"}
+          </button>
+
+          <div className="flex rounded-lg border border-slate-200 bg-white p-1 dark:border-slate-800 dark:bg-[#131822]">
+            {RANGES.map((r) => (
+              <button
+                key={r.label}
+                onClick={() => setDays(r.days)}
+                className={`rounded-md px-3 py-1 text-xs font-semibold transition ${
+                  days === r.days
+                    ? "bg-blue-600 text-white"
+                    : "text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200"
+                }`}
+              >
+                {r.label}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
+
+      {exportNotice && (
+        <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-xs font-medium text-emerald-500">
+          {exportNotice}
+        </div>
+      )}
 
       {/* KPI Row */}
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-5">
@@ -226,10 +328,55 @@ export function AnalyticsView() {
               Muscle Group Volume (Fractional Effective Sets)
             </h2>
             <p className="text-xs text-slate-500">
-              Primary muscles count as 1.0 set; secondary synergists count as 0.5 set (warm-ups excluded).
+              Primary muscles count as 1.0 set; secondary synergists count as{" "}
+              {secondaryFactor} set (warm-ups excluded).
             </p>
           </div>
         </div>
+
+        {splitBalance.total > 0 && (
+          <div className="mt-4 rounded-xl border border-slate-200/80 bg-slate-50 p-3.5 dark:border-slate-800 dark:bg-[#0B0E14]">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="font-semibold text-slate-700 dark:text-slate-200">
+                Training Split Balance
+              </span>
+              {splitBalance.pushPullRatio !== null && (
+                <span className="text-[11px] text-slate-500">
+                  Push : Pull Ratio ={" "}
+                  <strong className="text-slate-900 dark:text-slate-100">
+                    {splitBalance.pushPullRatio} : 1
+                  </strong>
+                </span>
+              )}
+            </div>
+            <div className="mt-2 flex h-2.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
+              {splitBalance.segments.map((seg) =>
+                seg.sets > 0 ? (
+                  <div
+                    key={seg.key}
+                    title={`${seg.label}: ${seg.sets} sets`}
+                    className={seg.color}
+                    style={{ width: `${(seg.sets / splitBalance.total) * 100}%` }}
+                  />
+                ) : null,
+              )}
+            </div>
+            <div className="mt-2 flex flex-wrap gap-4 text-[11px] text-slate-500">
+              {splitBalance.segments.map((seg) => (
+                <span key={seg.key} className="inline-flex items-center gap-1.5">
+                  <span className={`h-2 w-2 rounded-full ${seg.color}`} />
+                  <span>{seg.label}:</span>
+                  <strong className="text-slate-800 dark:text-slate-200">
+                    {seg.sets}
+                  </strong>
+                  <span>
+                    ({Math.round((seg.sets / splitBalance.total) * 100)}%)
+                  </span>
+                </span>
+              ))}
+            </div>
+          </div>
+        )}
 
         <div className="mt-5 grid grid-cols-1 gap-6 lg:grid-cols-12">
           <div className="lg:col-span-5">
@@ -277,16 +424,40 @@ export function AnalyticsView() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+              <input
+                type="text"
+                value={exerciseSearch}
+                onChange={(e) => setExerciseSearch(e.target.value)}
+                placeholder="Filter exercises..."
+                className="w-40 rounded-lg border border-slate-200 bg-slate-50 py-1.5 pl-8 pr-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
+              />
+            </div>
+
             <select
               value={selectedExerciseId}
               onChange={(e) => setSelectedExerciseId(e.target.value)}
-              className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-900 dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
+              className="max-w-64 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-900 dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
             >
-              {(exercisesQuery.data ?? []).map((ex) => (
-                <option key={ex.id} value={ex.id}>
-                  {ex.name}
-                </option>
-              ))}
+              {filteredLoggedExercises.length > 0 && (
+                <optgroup label="Logged Exercises">
+                  {filteredLoggedExercises.map((ex) => (
+                    <option key={ex.exerciseId} value={ex.exerciseId}>
+                      {ex.exerciseName} ({ex.sessionCount})
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+              {filteredOtherExercises.length > 0 && (
+                <optgroup label="Other Catalog Exercises">
+                  {filteredOtherExercises.map((ex) => (
+                    <option key={ex.id} value={ex.id}>
+                      {ex.name}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
             </select>
 
             <select

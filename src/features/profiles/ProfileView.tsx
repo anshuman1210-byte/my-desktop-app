@@ -14,6 +14,7 @@ import { ipc, UserProfile } from "../../lib/ipc";
 import { formatVolume } from "../../lib/units";
 import { useSettingsStore } from "../../stores/useSettingsStore";
 import { useTimerStore } from "../../stores/useTimerStore";
+import { ConfirmDialog } from "../../components/ui/ConfirmDialog";
 
 const AVATAR_COLORS = [
   "#2563EB",
@@ -55,6 +56,7 @@ export function ProfileView() {
 
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [savedBanner, setSavedBanner] = useState(false);
+  const [deletingProfile, setDeletingProfile] = useState<UserProfile | null>(null);
 
   const profilesQuery = useQuery({
     queryKey: ["profiles"],
@@ -102,7 +104,10 @@ export function ProfileView() {
 
   const deleteMut = useMutation({
     mutationFn: (profileId: string) => ipc.deleteProfile(profileId),
-    onSuccess: (res) => handleProfileSwitched(res.settings),
+    onSuccess: (res) => {
+      setDeletingProfile(null);
+      handleProfileSwitched(res.settings);
+    },
   });
 
   if (!registry || !activeProfile || !draft) {
@@ -397,7 +402,7 @@ export function ProfileView() {
                   )}
                   {registry.profiles.length > 1 && (
                     <button
-                      onClick={() => deleteMut.mutate(p.id)}
+                      onClick={() => setDeletingProfile(p)}
                       title="Delete profile and its local data"
                       className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-500/10 hover:text-rose-500"
                     >
@@ -410,6 +415,18 @@ export function ProfileView() {
           })}
         </div>
       </section>
+
+      {deletingProfile && (
+        <ConfirmDialog
+          title="Delete Local Profile?"
+          description={`This permanently deletes "${deletingProfile.name}" and removes its isolated SQLite database, routines, PRs, measurements, and progress photos from disk.`}
+          confirmLabel="Delete Profile Permanently"
+          requireTextMatch={deletingProfile.name}
+          isPending={deleteMut.isPending}
+          onCancel={() => setDeletingProfile(null)}
+          onConfirm={() => deleteMut.mutate(deletingProfile.id)}
+        />
+      )}
 
       {showCreateModal && (
         <CreateProfileModal

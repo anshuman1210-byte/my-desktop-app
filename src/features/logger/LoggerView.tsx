@@ -2,7 +2,9 @@ import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowDown,
+  ArrowLeftRight,
   ArrowUp,
+  BookmarkPlus,
   Calculator,
   Check,
   Clock,
@@ -10,6 +12,9 @@ import {
   Link2,
   Play,
   Plus,
+  RotateCcw,
+  Search,
+  StickyNote,
   Timer,
   Trash2,
   Trophy,
@@ -17,6 +22,8 @@ import {
 } from "lucide-react";
 import {
   Exercise,
+  ExerciseType,
+  GhostSet,
   ipc,
   SetType,
   WorkoutDetail,
@@ -24,15 +31,24 @@ import {
   WorkoutSet,
 } from "../../lib/ipc";
 import {
+  displayDistanceNumber,
   displayWeightNumber,
+  extractErrorMessage,
+  formatDistance,
   formatDuration,
+  formatDurationInput,
   formatVolume,
   formatWeight,
+  kgToLb,
+  parseDistanceToMeters,
+  parseDurationInput,
   parseWeightToKg,
 } from "../../lib/units";
 import { useSettingsStore } from "../../stores/useSettingsStore";
 import { useTimerStore } from "../../stores/useTimerStore";
 import { ExercisePickerModal } from "../../components/ui/ExercisePickerModal";
+import { ConfirmDialog } from "../../components/ui/ConfirmDialog";
+import { WorkoutHistoryModal } from "../../components/ui/WorkoutHistoryModal";
 import {
   ExerciseFormModal,
   ExerciseFormTarget,
@@ -53,12 +69,26 @@ export function LoggerView() {
   const queryClient = useQueryClient();
   const settings = useSettingsStore((s) => s.settings);
   const unit = settings?.units.weight ?? "kg";
+  const distanceUnit = settings?.units.distance ?? "km";
   const showRpe = settings?.logger.showRpeColumn ?? true;
 
   const timer = useTimerStore();
   const [showPicker, setShowPicker] = useState(false);
+  const [swappingExerciseId, setSwappingExerciseId] = useState<string | null>(null);
+  const [plateCalcWeight, setPlateCalcWeight] = useState<number | undefined>(undefined);
   const [showPlateCalc, setShowPlateCalc] = useState(false);
+  const [openNotesIds, setOpenNotesIds] = useState<Record<string, boolean>>({});
   const [showFinishModal, setShowFinishModal] = useState(false);
+  const [showDiscardConfirm, setShowDiscardConfirm] = useState(false);
+  const [deletingHistoryWorkout, setDeletingHistoryWorkout] = useState<{
+    id: string;
+    title: string;
+  } | null>(null);
+  const [inspectingWorkoutId, setInspectingWorkoutId] = useState<string | null>(null);
+  const [historySearch, setHistorySearch] = useState("");
+  const [historyPrsOnly, setHistoryPrsOnly] = useState(false);
+  const [historyLimit, setHistoryLimit] = useState(20);
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [formPreview, setFormPreview] = useState<ExerciseFormTarget | null>(null);
   const [finishSummary, setFinishSummary] = useState<WorkoutFinishSummary | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -69,8 +99,14 @@ export function LoggerView() {
   });
 
   const historyQuery = useQuery({
-    queryKey: ["workoutHistory"],
-    queryFn: () => ipc.listWorkouts(30),
+    queryKey: ["workoutHistory", historySearch, historyPrsOnly, historyLimit],
+    queryFn: () =>
+      ipc.listWorkouts({
+        query: historySearch || undefined,
+        prsOnly: historyPrsOnly,
+        limit: historyLimit,
+        offset: 0,
+      }),
   });
 
   const routinesQuery = useQuery({
@@ -87,6 +123,7 @@ export function LoggerView() {
   const invalidateAll = () => {
     queryClient.invalidateQueries({ queryKey: ["activeWorkout"] });
     queryClient.invalidateQueries({ queryKey: ["workoutHistory"] });
+    queryClient.invalidateQueries({ queryKey: ["routines"] });
     queryClient.invalidateQueries({ queryKey: ["bootstrap"] });
   };
 
@@ -97,6 +134,23 @@ export function LoggerView() {
     },
   });
 
+  const repeatMut = useMutation({
+    mutationFn: (sourceWorkoutId: string) => ipc.repeatWorkout(sourceWorkoutId),
+    onSuccess: (data) => {
+      queryClient.setQueryData(["activeWorkout"], data);
+    },
+  });
+
+  const saveAsRoutineMut = useMutation({
+    mutationFn: (workoutId: string) => ipc.saveWorkoutAsRoutine(workoutId, null),
+    onSuccess: (savedName) => {
+      queryClient.invalidateQueries({ queryKey: ["routines"] });
+      queryClient.invalidateQueries({ queryKey: ["bootstrap"] });
+      setToastMessage(`Saved "${savedName}" to your Routines!`);
+      window.setTimeout(() => setToastMessage(null), 3000);
+    },
+  });
+
   const addExMut = useMutation({
     mutationFn: ({ workoutId, exerciseId }: { workoutId: string; exerciseId: string }) =>
       ipc.addExerciseToWorkout(workoutId, exerciseId),
@@ -104,6 +158,37 @@ export function LoggerView() {
       queryClient.setQueryData(["activeWorkout"], data);
       setShowPicker(false);
     },
+  });
+
+  const swapExMut = useMutation({
+    mutationFn: ({
+      workoutId,
+      workoutExerciseId,
+      newExerciseId,
+    }: {
+      workoutId: string;
+      workoutExerciseId: string;
+      newExerciseId: string;
+    }) => ipc.swapWorkoutExercise(workoutId, workoutExerciseId, newExerciseId),
+    onSuccess: (data) => {
+      queryClient.setQueryData(["activeWorkout"], data);
+      setSwappingExerciseId(null);
+    },
+  });
+
+  const updateExMut = useMutation({
+    mutationFn: ({
+      workoutId,
+      workoutExerciseId,
+      restSeconds,
+      notes,
+    }: {
+      workoutId: string;
+      workoutExerciseId: string;
+      restSeconds: number | null;
+      notes: string | null;
+    }) => ipc.updateWorkoutExercise(workoutId, workoutExerciseId, restSeconds, notes),
+    onSuccess: (data) => queryClient.setQueryData(["activeWorkout"], data),
   });
 
   const removeExMut = useMutation({
@@ -169,13 +254,17 @@ export function LoggerView() {
     mutationFn: ipc.discardWorkout,
     onSuccess: () => {
       timer.stop();
+      setShowDiscardConfirm(false);
       queryClient.setQueryData(["activeWorkout"], null);
     },
   });
 
   const deleteHistoryMut = useMutation({
     mutationFn: ipc.deleteWorkout,
-    onSuccess: invalidateAll,
+    onSuccess: () => {
+      setDeletingHistoryWorkout(null);
+      invalidateAll();
+    },
   });
 
   const active = activeQuery.data;
@@ -265,21 +354,64 @@ export function LoggerView() {
           </section>
         )}
 
+        {toastMessage && (
+          <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-xs font-medium text-emerald-500">
+            {toastMessage}
+          </div>
+        )}
+
         {/* Recent History */}
         <section>
-          <h2 className="mb-3 text-xs font-semibold uppercase tracking-wider text-slate-500">
-            Recent Workouts
-          </h2>
-          {(historyQuery.data ?? []).length === 0 ? (
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2.5">
+            <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+              Workout History
+              {historyQuery.data ? ` (${historyQuery.data.totalCount})` : ""}
+            </h2>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="text"
+                  value={historySearch}
+                  onChange={(e) => {
+                    setHistorySearch(e.target.value);
+                    setHistoryLimit(20);
+                  }}
+                  placeholder="Search title, notes, or exercise..."
+                  className="w-56 rounded-lg border border-slate-200 bg-white py-1.5 pl-8 pr-2.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none dark:border-slate-800 dark:bg-[#131822] dark:text-slate-100"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setHistoryPrsOnly((v) => !v);
+                  setHistoryLimit(20);
+                }}
+                className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+                  historyPrsOnly
+                    ? "border-amber-500/50 bg-amber-500/15 text-amber-500"
+                    : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-800 dark:bg-[#131822] dark:text-slate-300"
+                }`}
+              >
+                <Trophy className="h-3.5 w-3.5" />
+                PRs Only
+              </button>
+            </div>
+          </div>
+
+          {(historyQuery.data?.items ?? []).length === 0 ? (
             <div className="rounded-xl border border-dashed border-slate-300 p-10 text-center text-sm text-slate-500 dark:border-slate-800">
-              No completed workouts yet. Hit <strong>Start Empty Workout</strong> above to log your first session!
+              {historySearch || historyPrsOnly
+                ? "No workouts match your current search or filter."
+                : "No completed workouts yet. Hit Start Empty Workout above to log your first session!"}
             </div>
           ) : (
             <div className="space-y-3">
-              {(historyQuery.data ?? []).map((item) => (
+              {(historyQuery.data?.items ?? []).map((item) => (
                 <div
                   key={item.id}
-                  className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800/80 dark:bg-[#131822]"
+                  onClick={() => setInspectingWorkoutId(item.id)}
+                  className="cursor-pointer rounded-xl border border-slate-200 bg-white p-4 transition hover:border-blue-500/40 dark:border-slate-800/80 dark:bg-[#131822]"
                 >
                   <div className="flex items-start justify-between gap-3">
                     <div>
@@ -299,15 +431,46 @@ export function LoggerView() {
                         <span>• {formatDuration(item.durationSeconds)}</span>
                         <span>• {formatVolume(item.totalVolumeKg, unit)}</span>
                         <span>• {item.totalWorkingSets} sets</span>
+                        <span className="text-blue-500">• Click to inspect/edit</span>
                       </div>
                     </div>
-                    <button
-                      onClick={() => deleteHistoryMut.mutate(item.id)}
-                      title="Delete workout"
-                      className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-500/10 hover:text-rose-500"
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </button>
+                    <div className="flex shrink-0 items-center gap-1">
+                      <button
+                        type="button"
+                        disabled={repeatMut.isPending}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          repeatMut.mutate(item.id);
+                        }}
+                        title="Repeat this workout"
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2 py-1 text-[11px] font-medium text-slate-600 hover:border-blue-500/50 hover:text-blue-500 dark:border-slate-700 dark:text-slate-300"
+                      >
+                        <RotateCcw className="h-3 w-3" />
+                        Repeat
+                      </button>
+                      <button
+                        type="button"
+                        disabled={saveAsRoutineMut.isPending}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          saveAsRoutineMut.mutate(item.id);
+                        }}
+                        title="Save as reusable routine"
+                        className="rounded-lg p-1.5 text-slate-400 hover:bg-blue-500/10 hover:text-blue-500"
+                      >
+                        <BookmarkPlus className="h-4 w-4" />
+                      </button>
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setDeletingHistoryWorkout({ id: item.id, title: item.title });
+                        }}
+                        title="Delete workout"
+                        className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-500/10 hover:text-rose-500"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    </div>
                   </div>
 
                   {item.exercises.length > 0 && (
@@ -324,9 +487,40 @@ export function LoggerView() {
                   )}
                 </div>
               ))}
+
+              {historyQuery.data?.hasMore && (
+                <div className="pt-2 text-center">
+                  <button
+                    type="button"
+                    onClick={() => setHistoryLimit((l) => l + 20)}
+                    className="rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-medium text-slate-600 hover:border-blue-500/50 hover:text-blue-500 dark:border-slate-800 dark:bg-[#131822] dark:text-slate-300"
+                  >
+                    Load More ({historyQuery.data.items.length} of{" "}
+                    {historyQuery.data.totalCount})
+                  </button>
+                </div>
+              )}
             </div>
           )}
         </section>
+
+        {inspectingWorkoutId && (
+          <WorkoutHistoryModal
+            workoutId={inspectingWorkoutId}
+            onClose={() => setInspectingWorkoutId(null)}
+          />
+        )}
+
+        {deletingHistoryWorkout && (
+          <ConfirmDialog
+            title="Delete Completed Workout?"
+            description={`Permanently delete "${deletingHistoryWorkout.title}"? Your Personal Records for affected exercises will be recalculated automatically.`}
+            confirmLabel="Delete Workout"
+            isPending={deleteHistoryMut.isPending}
+            onCancel={() => setDeletingHistoryWorkout(null)}
+            onConfirm={() => deleteHistoryMut.mutate(deletingHistoryWorkout.id)}
+          />
+        )}
       </div>
     );
   }
@@ -364,7 +558,10 @@ export function LoggerView() {
 
         <div className="flex items-center gap-2">
           <button
-            onClick={() => setShowPlateCalc(true)}
+            onClick={() => {
+              setPlateCalcWeight(undefined);
+              setShowPlateCalc(true);
+            }}
             title="Barbell Plate Calculator"
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-2 text-xs font-medium text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
           >
@@ -372,7 +569,7 @@ export function LoggerView() {
             Plates
           </button>
           <button
-            onClick={() => discardMut.mutate(active.id)}
+            onClick={() => setShowDiscardConfirm(true)}
             className="rounded-lg border border-rose-500/30 px-3 py-2 text-xs font-medium text-rose-500 hover:bg-rose-500/10"
           >
             Discard
@@ -425,7 +622,21 @@ export function LoggerView() {
 
       {/* Exercise Cards */}
       <div className="space-y-4">
-        {active.exercises.map((ex, idx) => (
+        {active.exercises.map((ex, idx) => {
+          const exUnit = ex.weightUnitOverride ?? unit;
+          const showNotes = Boolean(ex.notes) || Boolean(openNotesIds[ex.id]);
+          const isBarbellLike =
+            ex.equipment === "barbell" ||
+            ex.equipment === "ez_bar" ||
+            ex.equipment === "trap_bar" ||
+            ex.equipment === "smith_machine";
+          const heaviestKg = ex.sets.reduce<number | null>((acc, s) => {
+            const candidate = s.weightKg ?? s.previous?.weightKg ?? null;
+            if (candidate === null) return acc;
+            return acc === null ? candidate : Math.max(acc, candidate);
+          }, null);
+
+          return (
           <div
             key={ex.id}
             className={`rounded-xl border bg-white p-4 dark:bg-[#131822] ${
@@ -434,7 +645,7 @@ export function LoggerView() {
                 : "border-slate-200 dark:border-slate-800/80"
             }`}
           >
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2.5">
                 <ExerciseThumb
                   exerciseId={ex.exerciseId}
@@ -467,6 +678,14 @@ export function LoggerView() {
                   {ex.exerciseName}
                   <Info className="h-3.5 w-3.5 opacity-60" />
                 </button>
+                {ex.weightUnitOverride && (
+                  <span
+                    title="Per-exercise weight unit override"
+                    className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-slate-600 dark:bg-slate-800 dark:text-slate-300"
+                  >
+                    {ex.weightUnitOverride}
+                  </span>
+                )}
                 {ex.supersetId && (
                   <span className="rounded bg-violet-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-violet-400">
                     Superset
@@ -474,6 +693,80 @@ export function LoggerView() {
                 )}
               </div>
               <div className="flex items-center gap-1">
+                <label
+                  title="Per-exercise rest timer (seconds)"
+                  className="mr-1 inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[11px] text-slate-500 dark:border-slate-700 dark:bg-[#0B0E14]"
+                >
+                  <Timer className="h-3 w-3 text-blue-500" />
+                  <input
+                    type="number"
+                    min={0}
+                    max={600}
+                    step={15}
+                    key={`rest-${ex.id}-${ex.restSeconds ?? "def"}`}
+                    defaultValue={
+                      ex.restSeconds ?? settings?.logger.defaultRestSeconds ?? 90
+                    }
+                    onBlur={(e) => {
+                      const val = Math.max(0, Math.round(Number(e.target.value) || 0));
+                      if (val !== (ex.restSeconds ?? settings?.logger.defaultRestSeconds ?? 90)) {
+                        updateExMut.mutate({
+                          workoutId: active.id,
+                          workoutExerciseId: ex.id,
+                          restSeconds: val,
+                          notes: ex.notes,
+                        });
+                      }
+                    }}
+                    className="w-10 bg-transparent text-right text-[11px] font-medium text-slate-700 focus:outline-none dark:text-slate-200"
+                  />
+                  <span>s</span>
+                </label>
+
+                {isBarbellLike && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const targetInDisplay =
+                        heaviestKg !== null
+                          ? exUnit === "lb"
+                            ? kgToLb(heaviestKg)
+                            : Math.round(heaviestKg * 10) / 10
+                          : undefined;
+                      setPlateCalcWeight(targetInDisplay);
+                      setShowPlateCalc(true);
+                    }}
+                    title="Calculate barbell plates for this exercise"
+                    className="rounded p-1.5 text-slate-400 hover:bg-slate-100 hover:text-blue-500 dark:hover:bg-slate-800"
+                  >
+                    <Calculator className="h-3.5 w-3.5" />
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    setOpenNotesIds((prev) => ({ ...prev, [ex.id]: !showNotes }))
+                  }
+                  title="Exercise notes / setup cues"
+                  className={`rounded p-1.5 text-xs ${
+                    showNotes
+                      ? "bg-blue-500/15 text-blue-500"
+                      : "text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  }`}
+                >
+                  <StickyNote className="h-3.5 w-3.5" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setSwappingExerciseId(ex.id)}
+                  title="Swap exercise in place"
+                  className="rounded p-1.5 text-slate-400 hover:bg-slate-100 hover:text-blue-500 dark:hover:bg-slate-800"
+                >
+                  <ArrowLeftRight className="h-3.5 w-3.5" />
+                </button>
+
                 <button
                   onClick={() =>
                     supersetMut.mutate({ workoutId: active.id, workoutExerciseId: ex.id })
@@ -524,12 +817,52 @@ export function LoggerView() {
               </div>
             </div>
 
+            {showNotes && (
+              <input
+                type="text"
+                key={`notes-${ex.id}-${ex.notes ?? ""}`}
+                defaultValue={ex.notes ?? ""}
+                placeholder="Exercise note (e.g. bench notch 3, 2s pause at bottom)..."
+                onBlur={(e) => {
+                  const nextNotes = e.target.value.trim() || null;
+                  if (nextNotes !== (ex.notes ?? null)) {
+                    updateExMut.mutate({
+                      workoutId: active.id,
+                      workoutExerciseId: ex.id,
+                      restSeconds: ex.restSeconds,
+                      notes: nextNotes,
+                    });
+                  }
+                }}
+                className="mt-2 w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-700 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none dark:border-slate-700/80 dark:bg-[#0B0E14] dark:text-slate-300"
+              />
+            )}
+
             {/* Set Table Header */}
             <div className="mt-3 grid grid-cols-12 gap-2 px-1 text-[11px] font-medium uppercase text-slate-500">
               <div className="col-span-1 text-center">Set</div>
               <div className="col-span-3">Previous</div>
-              <div className="col-span-2">{unit.toUpperCase()}</div>
-              <div className="col-span-2">Reps</div>
+              {ex.exerciseType === "bodyweight_reps" ? (
+                <div className="col-span-4">Reps</div>
+              ) : ex.exerciseType === "duration" ? (
+                <div className="col-span-4">Time (s / m:s)</div>
+              ) : ex.exerciseType === "distance_duration" ? (
+                <>
+                  <div className="col-span-2">{distanceUnit.toUpperCase()}</div>
+                  <div className="col-span-2">Time</div>
+                </>
+              ) : (
+                <>
+                  <div className="col-span-2">
+                    {ex.exerciseType === "bodyweight_weighted"
+                      ? `+${exUnit.toUpperCase()}`
+                      : ex.exerciseType === "bodyweight_assisted"
+                        ? `-${exUnit.toUpperCase()}`
+                        : exUnit.toUpperCase()}
+                  </div>
+                  <div className="col-span-2">Reps</div>
+                </>
+              )}
               {showRpe && <div className="col-span-2">RPE</div>}
               <div className={`${showRpe ? "col-span-2" : "col-span-4"} text-right`}>
                 Done
@@ -542,8 +875,12 @@ export function LoggerView() {
                 <SetRowEditor
                   key={setRow.id}
                   setRow={setRow}
-                  unit={unit}
+                  exerciseType={ex.exerciseType}
+                  unit={exUnit}
+                  distanceUnit={distanceUnit}
                   showRpe={showRpe}
+                  bestWeightKg={ex.bestWeightKg}
+                  bestE1rmKg={ex.bestE1rmKg}
                   restSec={
                     ex.restSeconds ?? settings?.logger.defaultRestSeconds ?? 90
                   }
@@ -592,7 +929,8 @@ export function LoggerView() {
               + Add Set
             </button>
           </div>
-        ))}
+          );
+        })}
 
         <button
           onClick={() => setShowPicker(true)}
@@ -612,12 +950,42 @@ export function LoggerView() {
         />
       )}
 
-      {showPlateCalc && <PlateCalcModal onClose={() => setShowPlateCalc(false)} />}
+      {swappingExerciseId && (
+        <ExercisePickerModal
+          title="Swap Exercise"
+          onSelect={(ex: Exercise) =>
+            swapExMut.mutate({
+              workoutId: active.id,
+              workoutExerciseId: swappingExerciseId,
+              newExerciseId: ex.id,
+            })
+          }
+          onClose={() => setSwappingExerciseId(null)}
+        />
+      )}
+
+      {showPlateCalc && (
+        <PlateCalcModal
+          initialWeight={plateCalcWeight}
+          onClose={() => setShowPlateCalc(false)}
+        />
+      )}
 
       {formPreview && (
         <ExerciseFormModal
           exercise={formPreview}
           onClose={() => setFormPreview(null)}
+        />
+      )}
+
+      {showDiscardConfirm && (
+        <ConfirmDialog
+          title="Discard Active Workout?"
+          description={`Discard "${active.title}" and all sets logged during this session? This cannot be undone.`}
+          confirmLabel="Discard Session"
+          isPending={discardMut.isPending}
+          onCancel={() => setShowDiscardConfirm(false)}
+          onConfirm={() => discardMut.mutate(active.id)}
         />
       )}
 
@@ -637,10 +1005,57 @@ export function LoggerView() {
   );
 }
 
-function SetRowEditor({
+function formatGhostLabel(
+  previous: GhostSet | null,
+  exerciseType: ExerciseType,
+  unit: "kg" | "lb",
+  distanceUnit: "km" | "mi",
+): string | null {
+  if (!previous) return null;
+  if (exerciseType === "duration") {
+    return previous.durationSeconds !== null
+      ? formatDuration(previous.durationSeconds)
+      : null;
+  }
+  if (exerciseType === "distance_duration") {
+    const parts: string[] = [];
+    if (previous.distanceMeters !== null) {
+      parts.push(formatDistance(previous.distanceMeters, distanceUnit));
+    }
+    if (previous.durationSeconds !== null) {
+      parts.push(formatDuration(previous.durationSeconds));
+    }
+    return parts.length > 0 ? parts.join(" · ") : null;
+  }
+  if (exerciseType === "bodyweight_reps") {
+    return previous.reps !== null ? `${previous.reps} reps` : null;
+  }
+  if (exerciseType === "bodyweight_weighted") {
+    if (previous.weightKg !== null && previous.weightKg > 0) {
+      return `+${formatWeight(previous.weightKg, unit)} × ${previous.reps ?? "—"}`;
+    }
+    return previous.reps !== null ? `BW × ${previous.reps}` : null;
+  }
+  if (exerciseType === "bodyweight_assisted") {
+    if (previous.weightKg !== null && previous.weightKg > 0) {
+      return `-${formatWeight(previous.weightKg, unit)} × ${previous.reps ?? "—"}`;
+    }
+    return previous.reps !== null ? `BW × ${previous.reps}` : null;
+  }
+  if (previous.weightKg !== null) {
+    return `${formatWeight(previous.weightKg, unit)} × ${previous.reps ?? "—"}`;
+  }
+  return previous.reps !== null ? `${previous.reps} reps` : null;
+}
+
+export function SetRowEditor({
   setRow,
+  exerciseType,
   unit,
+  distanceUnit,
   showRpe,
+  bestWeightKg,
+  bestE1rmKg,
   restSec,
   autoStartRest,
   exerciseName,
@@ -648,8 +1063,12 @@ function SetRowEditor({
   onSaved,
 }: {
   setRow: WorkoutSet;
+  exerciseType: ExerciseType;
   unit: "kg" | "lb";
+  distanceUnit: "km" | "mi";
   showRpe: boolean;
+  bestWeightKg?: number | null;
+  bestE1rmKg?: number | null;
   restSec: number;
   autoStartRest: boolean;
   exerciseName: string;
@@ -663,46 +1082,144 @@ function SetRowEditor({
   const [repsStr, setRepsStr] = useState(() =>
     setRow.reps !== null ? String(setRow.reps) : "",
   );
+  const [durationStr, setDurationStr] = useState(() =>
+    formatDurationInput(setRow.durationSeconds),
+  );
+  const [distanceStr, setDistanceStr] = useState(() =>
+    displayDistanceNumber(setRow.distanceMeters, distanceUnit),
+  );
   const [rpeStr, setRpeStr] = useState(() =>
     setRow.rpe !== null ? String(setRow.rpe) : "",
   );
+  const [saveError, setSaveError] = useState<string | null>(null);
 
-  const persist = async (overrides?: Partial<{
-    setType: SetType;
-    weightStr: string;
-    repsStr: string;
-    rpeStr: string;
-    isCompleted: boolean;
-  }>) => {
+  useEffect(() => {
+    setWeightStr(displayWeightNumber(setRow.weightKg, unit));
+  }, [setRow.weightKg, unit]);
+
+  useEffect(() => {
+    setRepsStr(setRow.reps !== null ? String(setRow.reps) : "");
+  }, [setRow.reps]);
+
+  useEffect(() => {
+    setDurationStr(formatDurationInput(setRow.durationSeconds));
+  }, [setRow.durationSeconds]);
+
+  useEffect(() => {
+    setDistanceStr(displayDistanceNumber(setRow.distanceMeters, distanceUnit));
+  }, [setRow.distanceMeters, distanceUnit]);
+
+  useEffect(() => {
+    setRpeStr(setRow.rpe !== null ? String(setRow.rpe) : "");
+  }, [setRow.rpe]);
+
+  const persist = async (
+    overrides?: Partial<{
+      setType: SetType;
+      weightStr: string;
+      repsStr: string;
+      durationStr: string;
+      distanceStr: string;
+      rpeStr: string;
+      isCompleted: boolean;
+    }>,
+  ): Promise<boolean> => {
     const nextType = overrides?.setType ?? setRow.setType;
     const nextW = overrides?.weightStr ?? weightStr;
     const nextR = overrides?.repsStr ?? repsStr;
+    const nextDur = overrides?.durationStr ?? durationStr;
+    const nextDist = overrides?.distanceStr ?? distanceStr;
     const nextRpe = overrides?.rpeStr ?? rpeStr;
     const nextDone = overrides?.isCompleted ?? setRow.isCompleted;
 
-    const updated = await ipc.upsertWorkoutSet({
-      setId: setRow.id,
-      setType: nextType,
-      weightKg: parseWeightToKg(nextW, unit),
-      reps: nextR.trim() ? Number(nextR) : null,
-      durationSeconds: setRow.durationSeconds,
-      distanceMeters: setRow.distanceMeters,
-      rpe: nextRpe.trim() ? Number(nextRpe) : null,
-      isCompleted: nextDone,
-    });
-    onSaved(updated);
+    let parsedRpe: number | null = null;
+    if (nextRpe.trim()) {
+      const rpeNum = Number(nextRpe.trim());
+      if (Number.isNaN(rpeNum) || rpeNum < 5 || rpeNum > 10) {
+        setSaveError("RPE must be between 5.0 and 10.0");
+        return false;
+      }
+      parsedRpe = rpeNum;
+    }
+
+    let parsedReps: number | null = null;
+    if (nextR.trim()) {
+      const repsNum = Math.round(Number(nextR.trim()));
+      if (Number.isNaN(repsNum) || repsNum < 0) {
+        setSaveError("Reps must be 0 or greater");
+        return false;
+      }
+      parsedReps = repsNum;
+    }
+
+    let parsedDur: number | null = setRow.durationSeconds;
+    if (exerciseType === "duration" || exerciseType === "distance_duration") {
+      if (nextDur.trim()) {
+        const d = parseDurationInput(nextDur);
+        if (d === null) {
+          setSaveError("Use seconds (e.g. 90) or m:ss (e.g. 1:30)");
+          return false;
+        }
+        parsedDur = d;
+      } else {
+        parsedDur = null;
+      }
+    }
+
+    let parsedDist: number | null = setRow.distanceMeters;
+    if (exerciseType === "distance_duration") {
+      if (nextDist.trim()) {
+        const dist = parseDistanceToMeters(nextDist, distanceUnit);
+        if (dist === null) {
+          setSaveError("Distance must be 0 or greater");
+          return false;
+        }
+        parsedDist = dist;
+      } else {
+        parsedDist = null;
+      }
+    }
+
+    const parsedWeight =
+      exerciseType === "bodyweight_reps" ||
+      exerciseType === "duration" ||
+      exerciseType === "distance_duration"
+        ? null
+        : parseWeightToKg(nextW, unit);
+
+    try {
+      setSaveError(null);
+      const updated = await ipc.upsertWorkoutSet({
+        setId: setRow.id,
+        setType: nextType,
+        weightKg: parsedWeight,
+        reps:
+          exerciseType === "duration" || exerciseType === "distance_duration"
+            ? null
+            : parsedReps,
+        durationSeconds: parsedDur,
+        distanceMeters: parsedDist,
+        rpe: parsedRpe,
+        isCompleted: nextDone,
+      });
+      onSaved(updated);
+      return true;
+    } catch (err) {
+      setSaveError(extractErrorMessage(err, "Failed to save set"));
+      return false;
+    }
   };
 
   const cycleSetType = () => {
     const idx = SET_TYPE_CYCLE.indexOf(setRow.setType);
     const nextType = SET_TYPE_CYCLE[(idx + 1) % SET_TYPE_CYCLE.length];
-    persist({ setType: nextType });
+    void persist({ setType: nextType });
   };
 
-  const toggleComplete = () => {
+  const toggleComplete = async () => {
     const nextDone = !setRow.isCompleted;
-    persist({ isCompleted: nextDone });
-    if (nextDone && autoStartRest && restSec > 0) {
+    const ok = await persist({ isCompleted: nextDone });
+    if (ok && nextDone && autoStartRest && restSec > 0) {
       startTimer(restSec, exerciseName);
     }
   };
@@ -711,106 +1228,199 @@ function SetRowEditor({
     if (!setRow.previous) return;
     const w = displayWeightNumber(setRow.previous.weightKg, unit);
     const r = setRow.previous.reps !== null ? String(setRow.previous.reps) : "";
+    const dur = formatDurationInput(setRow.previous.durationSeconds);
+    const dist = displayDistanceNumber(setRow.previous.distanceMeters, distanceUnit);
     setWeightStr(w);
     setRepsStr(r);
-    persist({ weightStr: w, repsStr: r });
+    setDurationStr(dur);
+    setDistanceStr(dist);
+    void persist({ weightStr: w, repsStr: r, durationStr: dur, distanceStr: dist });
   };
 
   const badge = SET_TYPE_BADGE[setRow.setType];
+  const ghostLabel = formatGhostLabel(setRow.previous, exerciseType, unit, distanceUnit);
+  const isLivePr =
+    setRow.isCompleted &&
+    setRow.setType !== "warmup" &&
+    ((bestWeightKg !== null &&
+      bestWeightKg !== undefined &&
+      setRow.weightKg !== null &&
+      setRow.weightKg > bestWeightKg) ||
+      (bestE1rmKg !== null &&
+        bestE1rmKg !== undefined &&
+        setRow.e1rmKg !== null &&
+        (setRow.reps ?? 0) <= 15 &&
+        setRow.e1rmKg > bestE1rmKg));
 
   return (
-    <div
-      className={`grid grid-cols-12 items-center gap-2 rounded-lg px-1 py-1 transition ${
-        setRow.isCompleted ? "bg-emerald-500/10" : ""
-      }`}
-    >
-      <div className="col-span-1 text-center">
-        <button
-          type="button"
-          onClick={cycleSetType}
-          title="Click to cycle Normal / Warm-up / Drop / Failure"
-          className={`inline-flex h-6 w-6 items-center justify-center rounded text-xs font-bold ${badge.cls}`}
-        >
-          {badge.label || setRow.setIndex + 1}
-        </button>
-      </div>
-
-      <div className="col-span-3 truncate text-xs text-slate-400">
-        {setRow.previous && setRow.previous.weightKg !== null ? (
+    <div className="space-y-1">
+      <div
+        className={`grid grid-cols-12 items-center gap-2 rounded-lg px-1 py-1 transition ${
+          setRow.isCompleted ? "bg-emerald-500/10" : ""
+        }`}
+      >
+        <div className="col-span-1 text-center">
           <button
             type="button"
-            onClick={applyGhost}
-            title="Click to copy previous set"
-            className="hover:text-blue-400"
+            onClick={cycleSetType}
+            title="Click to cycle Normal / Warm-up / Drop / Failure"
+            className={`inline-flex h-6 w-6 items-center justify-center rounded text-xs font-bold ${badge.cls}`}
           >
-            {formatWeight(setRow.previous.weightKg, unit)} × {setRow.previous.reps ?? "—"}
+            {badge.label || setRow.setIndex + 1}
           </button>
-        ) : (
-          <span>—</span>
-        )}
-      </div>
-
-      <div className="col-span-2">
-        <input
-          type="number"
-          step="0.5"
-          value={weightStr}
-          onChange={(e) => setWeightStr(e.target.value)}
-          onBlur={() => persist()}
-          placeholder="0"
-          className="w-full rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-medium text-slate-900 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
-        />
-      </div>
-
-      <div className="col-span-2">
-        <input
-          type="number"
-          value={repsStr}
-          onChange={(e) => setRepsStr(e.target.value)}
-          onBlur={() => persist()}
-          placeholder="0"
-          className="w-full rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-medium text-slate-900 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
-        />
-      </div>
-
-      {showRpe && (
-        <div className="col-span-2">
-          <input
-            type="number"
-            min={5}
-            max={10}
-            step={0.5}
-            value={rpeStr}
-            onChange={(e) => setRpeStr(e.target.value)}
-            onBlur={() => persist()}
-            placeholder="—"
-            className="w-full rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-xs text-slate-900 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
-          />
         </div>
-      )}
 
-      <div
-        className={`${showRpe ? "col-span-2" : "col-span-4"} flex items-center justify-end gap-1.5`}
-      >
-        <button
-          type="button"
-          onClick={toggleComplete}
-          className={`flex h-7 w-7 items-center justify-center rounded-md transition ${
-            setRow.isCompleted
-              ? "bg-emerald-600 text-white"
-              : "bg-slate-100 text-slate-400 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700"
-          }`}
+        <div className="col-span-3 truncate text-xs text-slate-400">
+          {ghostLabel ? (
+            <button
+              type="button"
+              onClick={applyGhost}
+              title="Click to copy previous set"
+              className="hover:text-blue-400"
+            >
+              {ghostLabel}
+            </button>
+          ) : (
+            <span>—</span>
+          )}
+        </div>
+
+        {exerciseType === "bodyweight_reps" ? (
+          <div className="col-span-4">
+            <input
+              type="number"
+              min={0}
+              value={repsStr}
+              onChange={(e) => setRepsStr(e.target.value)}
+              onBlur={() => void persist()}
+              placeholder="0"
+              className="w-full rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-medium text-slate-900 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
+            />
+          </div>
+        ) : exerciseType === "duration" ? (
+          <div className="col-span-4">
+            <input
+              type="text"
+              value={durationStr}
+              onChange={(e) => setDurationStr(e.target.value)}
+              onBlur={() => void persist()}
+              placeholder="e.g. 60 or 1:30"
+              className="w-full rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-medium text-slate-900 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
+            />
+          </div>
+        ) : exerciseType === "distance_duration" ? (
+          <>
+            <div className="col-span-2">
+              <input
+                type="number"
+                min={0}
+                step="0.1"
+                value={distanceStr}
+                onChange={(e) => setDistanceStr(e.target.value)}
+                onBlur={() => void persist()}
+                placeholder="0.0"
+                className="w-full rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-medium text-slate-900 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
+              />
+            </div>
+            <div className="col-span-2">
+              <input
+                type="text"
+                value={durationStr}
+                onChange={(e) => setDurationStr(e.target.value)}
+                onBlur={() => void persist()}
+                placeholder="m:ss"
+                className="w-full rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-medium text-slate-900 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
+              />
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="col-span-2">
+              <input
+                type="number"
+                min={0}
+                step="0.5"
+                value={weightStr}
+                onChange={(e) => setWeightStr(e.target.value)}
+                onBlur={() => void persist()}
+                placeholder="0"
+                className="w-full rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-medium text-slate-900 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
+              />
+            </div>
+
+            <div className="col-span-2">
+              <input
+                type="number"
+                min={0}
+                value={repsStr}
+                onChange={(e) => setRepsStr(e.target.value)}
+                onBlur={() => void persist()}
+                placeholder="0"
+                className="w-full rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-medium text-slate-900 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
+              />
+            </div>
+          </>
+        )}
+
+        {showRpe && (
+          <div className="col-span-2">
+            <input
+              type="number"
+              min={5}
+              max={10}
+              step={0.5}
+              value={rpeStr}
+              onChange={(e) => {
+                setRpeStr(e.target.value);
+                if (saveError) setSaveError(null);
+              }}
+              onBlur={() => void persist()}
+              placeholder="—"
+              className={`w-full rounded-md border bg-slate-50 px-2 py-1 text-xs text-slate-900 focus:border-blue-500 focus:outline-none dark:bg-[#0B0E14] dark:text-slate-100 ${
+                saveError
+                  ? "border-rose-500 dark:border-rose-500"
+                  : "border-slate-200 dark:border-slate-700"
+              }`}
+            />
+          </div>
+        )}
+
+        <div
+          className={`${showRpe ? "col-span-2" : "col-span-4"} flex items-center justify-end gap-1.5`}
         >
-          <Check className="h-4 w-4" />
-        </button>
-        <button
-          type="button"
-          onClick={onDelete}
-          className="rounded p-1 text-slate-400 hover:text-rose-500"
-        >
-          <X className="h-3.5 w-3.5" />
-        </button>
+          {isLivePr && (
+            <span
+              title="New Personal Record!"
+              className="inline-flex items-center gap-0.5 rounded-full bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-500"
+            >
+              <Trophy className="h-2.5 w-2.5" />
+              PR
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={() => void toggleComplete()}
+            className={`flex h-7 w-7 items-center justify-center rounded-md transition ${
+              setRow.isCompleted
+                ? "bg-emerald-600 text-white"
+                : "bg-slate-100 text-slate-400 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700"
+            }`}
+          >
+            <Check className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
+            onClick={onDelete}
+            className="rounded p-1 text-slate-400 hover:text-rose-500"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
       </div>
+
+      {saveError && (
+        <p className="px-2 text-[11px] font-medium text-rose-500">{saveError}</p>
+      )}
     </div>
   );
 }

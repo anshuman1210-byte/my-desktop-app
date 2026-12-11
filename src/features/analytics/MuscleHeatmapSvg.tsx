@@ -1,16 +1,20 @@
 import { useMemo, useState } from "react";
 import { MuscleVolume } from "../../lib/ipc";
+import { useSettingsStore } from "../../stores/useSettingsStore";
 
-function heatColor(sets: number, maxSets: number): string {
-  if (sets <= 0 || maxSets <= 0) return "#1E293B";
+function heatColor(sets: number, maxSets: number, isDark: boolean): string {
+  if (sets <= 0 || maxSets <= 0) return isDark ? "#1E293B" : "#CBD5E1";
   const ratio = sets / maxSets;
-  if (ratio >= 0.75) return "#2563EB"; // High focus - electric blue
-  if (ratio >= 0.45) return "#3B82F6"; // Medium-high
-  if (ratio >= 0.2) return "#60A5FA"; // Moderate
-  return "#1D4ED8"; // Light activation
+  if (ratio >= 0.75) return "#1D4ED8"; // High focus - deepest electric blue
+  if (ratio >= 0.5) return "#2563EB"; // Medium-high
+  if (ratio >= 0.25) return "#60A5FA"; // Moderate
+  return "#93C5FD"; // Light activation
 }
 
 export function MuscleHeatmapSvg({ muscles }: { muscles: MuscleVolume[] }) {
+  const theme = useSettingsStore((s) => s.settings?.theme ?? "dark");
+  const isDark = theme === "dark";
+  const headFill = isDark ? "#334155" : "#94A3B8";
   const [hovered, setHovered] = useState<MuscleVolume | null>(null);
 
   const byId = useMemo(() => {
@@ -24,7 +28,8 @@ export function MuscleHeatmapSvg({ muscles }: { muscles: MuscleVolume[] }) {
     [muscles],
   );
 
-  const fillFor = (id: string) => heatColor(byId.get(id)?.effectiveSets ?? 0, maxSets);
+  const fillFor = (id: string) =>
+    heatColor(byId.get(id)?.effectiveSets ?? 0, maxSets, isDark);
 
   const bind = (id: string) => ({
     fill: fillFor(id),
@@ -32,6 +37,14 @@ export function MuscleHeatmapSvg({ muscles }: { muscles: MuscleVolume[] }) {
     onMouseEnter: () => setHovered(byId.get(id) ?? null),
     onMouseLeave: () => setHovered(null),
   });
+
+  const legendSwatches = [
+    { label: "None", color: isDark ? "#1E293B" : "#CBD5E1" },
+    { label: "Low", color: "#93C5FD" },
+    { label: "Med", color: "#60A5FA" },
+    { label: "High", color: "#2563EB" },
+    { label: "Peak", color: "#1D4ED8" },
+  ];
 
   return (
     <div className="flex flex-col items-center">
@@ -43,7 +56,7 @@ export function MuscleHeatmapSvg({ muscles }: { muscles: MuscleVolume[] }) {
           </span>
           <svg viewBox="0 0 160 280" className="h-60 w-auto">
             {/* Head */}
-            <circle cx="80" cy="24" r="14" fill="#334155" />
+            <circle cx="80" cy="24" r="14" fill={headFill} />
             {/* Shoulders / Front & Side Delts */}
             <ellipse cx="47" cy="60" rx="11" ry="12" {...bind("front_delts")} />
             <ellipse cx="113" cy="60" rx="11" ry="12" {...bind("front_delts")} />
@@ -79,7 +92,7 @@ export function MuscleHeatmapSvg({ muscles }: { muscles: MuscleVolume[] }) {
           </span>
           <svg viewBox="0 0 160 280" className="h-60 w-auto">
             {/* Head */}
-            <circle cx="80" cy="24" r="14" fill="#334155" />
+            <circle cx="80" cy="24" r="14" fill={headFill} />
             {/* Traps */}
             <polygon points="62,42 98,42 106,56 54,56" {...bind("traps")} />
             {/* Rear Delts */}
@@ -123,6 +136,18 @@ export function MuscleHeatmapSvg({ muscles }: { muscles: MuscleVolume[] }) {
         ) : (
           <span>Hover a muscle group to inspect fractional set volume</span>
         )}
+      </div>
+
+      <div className="mt-2 flex items-center gap-2 text-[10px] text-slate-500">
+        {legendSwatches.map((sw) => (
+          <span key={sw.label} className="inline-flex items-center gap-1">
+            <span
+              className="h-2.5 w-2.5 rounded-xs"
+              style={{ backgroundColor: sw.color }}
+            />
+            {sw.label}
+          </span>
+        ))}
       </div>
     </div>
   );

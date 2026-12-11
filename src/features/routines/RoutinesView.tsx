@@ -4,9 +4,11 @@ import {
   ArrowDown,
   ArrowUp,
   ClipboardList,
+  Copy,
   Edit3,
   Folder,
   FolderPlus,
+  Link2,
   Play,
   Plus,
   Save,
@@ -15,14 +17,32 @@ import {
 } from "lucide-react";
 import {
   Exercise,
+  ExerciseType,
   ipc,
   RoutineDetail,
   RoutineSet,
   SaveRoutinePayload,
+  SetType,
 } from "../../lib/ipc";
-import { displayWeightNumber, parseWeightToKg } from "../../lib/units";
+import {
+  displayDistanceNumber,
+  displayWeightNumber,
+  formatDurationInput,
+  parseDistanceToMeters,
+  parseDurationInput,
+  parseWeightToKg,
+} from "../../lib/units";
 import { useSettingsStore } from "../../stores/useSettingsStore";
 import { ExercisePickerModal } from "../../components/ui/ExercisePickerModal";
+import { ConfirmDialog } from "../../components/ui/ConfirmDialog";
+
+const ROUTINE_SET_TYPE_CYCLE: SetType[] = ["normal", "warmup", "dropset", "failure"];
+const ROUTINE_SET_TYPE_BADGE: Record<SetType, { label: string; cls: string }> = {
+  normal: { label: "", cls: "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300" },
+  warmup: { label: "W", cls: "bg-amber-500/15 text-amber-500" },
+  dropset: { label: "D", cls: "bg-violet-500/15 text-violet-400" },
+  failure: { label: "F", cls: "bg-rose-500/15 text-rose-400" },
+};
 
 export function RoutinesView({
   onStartWorkout,
@@ -36,6 +56,15 @@ export function RoutinesView({
   );
   const [newFolderName, setNewFolderName] = useState("");
   const [showFolderInput, setShowFolderInput] = useState(false);
+  const [renamingFolder, setRenamingFolder] = useState<{
+    id: string;
+    name: string;
+  } | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<{
+    kind: "routine" | "folder";
+    id: string;
+    name: string;
+  } | null>(null);
 
   const treeQuery = useQuery({
     queryKey: ["routines"],
@@ -51,11 +80,29 @@ export function RoutinesView({
     },
   });
 
+  const renameFolderMut = useMutation({
+    mutationFn: ({ id, name }: { id: string; name: string }) =>
+      ipc.upsertRoutineFolder(id, name),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["routines"] });
+      setRenamingFolder(null);
+    },
+  });
+
+  const duplicateRoutineMut = useMutation({
+    mutationFn: (routineId: string) => ipc.duplicateRoutine(routineId),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["routines"] });
+      queryClient.invalidateQueries({ queryKey: ["bootstrap"] });
+    },
+  });
+
   const deleteFolderMut = useMutation({
     mutationFn: ipc.deleteRoutineFolder,
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["routines"] });
       setSelectedFolder("all");
+      setConfirmDelete(null);
     },
   });
 
@@ -64,6 +111,7 @@ export function RoutinesView({
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["routines"] });
       queryClient.invalidateQueries({ queryKey: ["bootstrap"] });
+      setConfirmDelete(null);
     },
   });
 
@@ -136,28 +184,79 @@ export function RoutinesView({
           All Routines ({treeQuery.data?.routines.length ?? 0})
         </button>
 
-        {folders.map((folder) => (
-          <div key={folder.id} className="inline-flex items-center">
-            <button
-              onClick={() => setSelectedFolder(folder.id)}
-              className={`inline-flex items-center gap-1.5 rounded-l-lg px-3 py-1.5 text-xs font-medium transition ${
-                selectedFolder === folder.id
-                  ? "bg-blue-600 text-white"
-                  : "bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300"
-              }`}
+        {folders.map((folder) =>
+          renamingFolder?.id === folder.id ? (
+            <form
+              key={folder.id}
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (renamingFolder.name.trim()) {
+                  renameFolderMut.mutate({
+                    id: folder.id,
+                    name: renamingFolder.name.trim(),
+                  });
+                }
+              }}
+              className="inline-flex items-center gap-1"
             >
-              <Folder className="h-3.5 w-3.5" />
-              {folder.name}
-            </button>
-            <button
-              title="Delete folder"
-              onClick={() => deleteFolderMut.mutate(folder.id)}
-              className="rounded-r-lg border-l border-slate-200 bg-slate-100 px-1.5 py-1.5 text-slate-400 hover:text-rose-500 dark:border-slate-700 dark:bg-slate-800"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          </div>
-        ))}
+              <input
+                type="text"
+                autoFocus
+                value={renamingFolder.name}
+                onChange={(e) =>
+                  setRenamingFolder({ id: folder.id, name: e.target.value })
+                }
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") setRenamingFolder(null);
+                }}
+                className="w-36 rounded-lg border border-blue-500 bg-white px-2.5 py-1 text-xs text-slate-900 focus:outline-none dark:bg-[#131822] dark:text-slate-100"
+              />
+              <button
+                type="submit"
+                className="rounded-lg bg-blue-600 px-2 py-1 text-xs font-medium text-white"
+              >
+                Save
+              </button>
+              <button
+                type="button"
+                onClick={() => setRenamingFolder(null)}
+                className="rounded-lg p-1 text-slate-400 hover:text-slate-600"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </form>
+          ) : (
+            <div key={folder.id} className="inline-flex items-center">
+              <button
+                onClick={() => setSelectedFolder(folder.id)}
+                className={`inline-flex items-center gap-1.5 rounded-l-lg px-3 py-1.5 text-xs font-medium transition ${
+                  selectedFolder === folder.id
+                    ? "bg-blue-600 text-white"
+                    : "bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300"
+                }`}
+              >
+                <Folder className="h-3.5 w-3.5" />
+                {folder.name}
+              </button>
+              <button
+                title="Rename folder"
+                onClick={() => setRenamingFolder({ id: folder.id, name: folder.name })}
+                className="border-l border-slate-200 bg-slate-100 px-1.5 py-1.5 text-slate-400 hover:text-blue-500 dark:border-slate-700 dark:bg-slate-800"
+              >
+                <Edit3 className="h-3 w-3" />
+              </button>
+              <button
+                title="Delete folder"
+                onClick={() =>
+                  setConfirmDelete({ kind: "folder", id: folder.id, name: folder.name })
+                }
+                className="rounded-r-lg border-l border-slate-200 bg-slate-100 px-1.5 py-1.5 text-slate-400 hover:text-rose-500 dark:border-slate-700 dark:bg-slate-800"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          ),
+        )}
 
         {showFolderInput && (
           <form
@@ -222,6 +321,14 @@ export function RoutinesView({
                   </div>
                   <div className="flex items-center gap-1">
                     <button
+                      onClick={() => duplicateRoutineMut.mutate(routine.id)}
+                      disabled={duplicateRoutineMut.isPending}
+                      className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-blue-500 dark:hover:bg-slate-800"
+                      title="Duplicate routine"
+                    >
+                      <Copy className="h-4 w-4" />
+                    </button>
+                    <button
                       onClick={() => openEditorForId(routine.id)}
                       className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
                       title="Edit routine"
@@ -229,7 +336,13 @@ export function RoutinesView({
                       <Edit3 className="h-4 w-4" />
                     </button>
                     <button
-                      onClick={() => deleteRoutineMut.mutate(routine.id)}
+                      onClick={() =>
+                        setConfirmDelete({
+                          kind: "routine",
+                          id: routine.id,
+                          name: routine.name,
+                        })
+                      }
                       className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-500/10 hover:text-rose-500"
                       title="Delete routine"
                     >
@@ -265,6 +378,31 @@ export function RoutinesView({
           ))}
         </div>
       )}
+
+      {confirmDelete && (
+        <ConfirmDialog
+          title={
+            confirmDelete.kind === "routine" ? "Delete Routine?" : "Delete Folder?"
+          }
+          description={
+            confirmDelete.kind === "routine"
+              ? `Permanently delete the routine "${confirmDelete.name}"? Past completed workouts using this routine will not be affected.`
+              : `Delete the folder "${confirmDelete.name}"? Routines inside it will be kept and moved out of the folder.`
+          }
+          confirmLabel={
+            confirmDelete.kind === "routine" ? "Delete Routine" : "Delete Folder"
+          }
+          isPending={deleteRoutineMut.isPending || deleteFolderMut.isPending}
+          onCancel={() => setConfirmDelete(null)}
+          onConfirm={() => {
+            if (confirmDelete.kind === "routine") {
+              deleteRoutineMut.mutate(confirmDelete.id);
+            } else {
+              deleteFolderMut.mutate(confirmDelete.id);
+            }
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -272,6 +410,7 @@ export function RoutinesView({
 interface DraftRoutineExercise {
   exerciseId: string;
   exerciseName: string;
+  exerciseType: ExerciseType;
   restSeconds: number | null;
   supersetId: string | null;
   notes: string | null;
@@ -291,7 +430,9 @@ function RoutineEditor({
   onCancel: () => void;
   onSaved: () => void;
 }) {
-  const unit = useSettingsStore((s) => s.settings?.units.weight ?? "kg");
+  const settings = useSettingsStore((s) => s.settings);
+  const unit = settings?.units.weight ?? "kg";
+  const distanceUnit = settings?.units.distance ?? "km";
   const [name, setName] = useState(initial?.name ?? "");
   const [folderId, setFolderId] = useState<string>(
     initial?.folderId ?? defaultFolderId ?? "",
@@ -301,6 +442,7 @@ function RoutineEditor({
     initial?.exercises.map((e) => ({
       exerciseId: e.exerciseId,
       exerciseName: e.exerciseName,
+      exerciseType: e.exerciseType,
       restSeconds: e.restSeconds,
       supersetId: e.supersetId,
       notes: e.notes,
@@ -315,11 +457,14 @@ function RoutineEditor({
   });
 
   const handleAddExercise = (ex: Exercise) => {
+    const isDuration = ex.exerciseType === "duration";
+    const isDistDur = ex.exerciseType === "distance_duration";
     setExercises((prev) => [
       ...prev,
       {
         exerciseId: ex.id,
         exerciseName: ex.name,
+        exerciseType: ex.exerciseType,
         restSeconds: ex.defaultRestSec ?? 90,
         supersetId: null,
         notes: null,
@@ -327,10 +472,10 @@ function RoutineEditor({
           setIndex: idx,
           setType: "normal",
           targetWeightKg: null,
-          targetRepsMin: 8,
-          targetRepsMax: 12,
-          targetDurationS: null,
-          targetDistanceM: null,
+          targetRepsMin: isDuration || isDistDur ? null : 8,
+          targetRepsMax: isDuration || isDistDur ? null : 12,
+          targetDurationS: isDuration ? 60 : isDistDur ? 300 : null,
+          targetDistanceM: isDistDur ? 1000 : null,
           targetRpe: null,
         })),
       },
@@ -344,6 +489,26 @@ function RoutineEditor({
     setExercises((prev) => {
       const next = [...prev];
       [next[idx], next[target]] = [next[target], next[idx]];
+      return next;
+    });
+  };
+
+  const toggleSuperset = (idx: number) => {
+    setExercises((prev) => {
+      const next = prev.map((e) => ({ ...e }));
+      const current = next[idx];
+      if (!current) return prev;
+      if (current.supersetId) {
+        current.supersetId = null;
+      } else if (idx + 1 < next.length) {
+        const token = next[idx + 1].supersetId ?? `ss-${Date.now()}-${idx}`;
+        current.supersetId = token;
+        next[idx + 1].supersetId = token;
+      } else if (idx > 0) {
+        const token = next[idx - 1].supersetId ?? `ss-${Date.now()}-${idx}`;
+        next[idx - 1].supersetId = token;
+        current.supersetId = token;
+      }
       return next;
     });
   };
@@ -448,11 +613,22 @@ function RoutineEditor({
         {exercises.map((ex, exIdx) => (
           <div
             key={`${ex.exerciseId}-${exIdx}`}
-            className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800/80 dark:bg-[#131822]"
+            className={`rounded-xl border bg-white p-4 dark:bg-[#131822] ${
+              ex.supersetId
+                ? "border-l-4 border-slate-200 border-l-violet-500 dark:border-slate-800 dark:border-l-violet-500"
+                : "border-slate-200 dark:border-slate-800/80"
+            }`}
           >
-            <div className="flex items-center justify-between gap-2">
-              <div className="font-semibold text-blue-600 dark:text-blue-400">
-                {ex.exerciseName}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="font-semibold text-blue-600 dark:text-blue-400">
+                  {ex.exerciseName}
+                </span>
+                {ex.supersetId && (
+                  <span className="rounded bg-violet-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-violet-400">
+                    Superset
+                  </span>
+                )}
               </div>
               <div className="flex items-center gap-1.5">
                 <label className="flex items-center gap-1 text-xs text-slate-500">
@@ -476,6 +652,18 @@ function RoutineEditor({
                   s
                 </label>
                 <button
+                  type="button"
+                  onClick={() => toggleSuperset(exIdx)}
+                  title={ex.supersetId ? "Unlink superset" : "Superset with adjacent exercise"}
+                  className={`rounded p-1 ${
+                    ex.supersetId
+                      ? "bg-violet-500/15 text-violet-400"
+                      : "text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  }`}
+                >
+                  <Link2 className="h-3.5 w-3.5" />
+                </button>
+                <button
                   onClick={() => moveExercise(exIdx, -1)}
                   className="rounded p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
                 >
@@ -498,57 +686,218 @@ function RoutineEditor({
               </div>
             </div>
 
+            <input
+              type="text"
+              value={ex.notes ?? ""}
+              onChange={(e) =>
+                setExercises((prev) =>
+                  prev.map((item, i) =>
+                    i === exIdx ? { ...item, notes: e.target.value || null } : item,
+                  ),
+                )
+              }
+              placeholder="Exercise notes / form cues (carried into every workout)..."
+              className="mt-2 w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs text-slate-700 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none dark:border-slate-700/80 dark:bg-[#0B0E14] dark:text-slate-300"
+            />
+
             <div className="mt-3 space-y-1.5">
               <div className="grid grid-cols-12 gap-2 px-1 text-[11px] font-medium uppercase text-slate-500">
-                <div className="col-span-2">Set</div>
-                <div className="col-span-3">Target ({unit})</div>
-                <div className="col-span-3">Min Reps</div>
-                <div className="col-span-3">Max Reps</div>
+                <div className="col-span-1 text-center">Set</div>
+                {ex.exerciseType === "bodyweight_reps" ? (
+                  <>
+                    <div className="col-span-4">Min Reps</div>
+                    <div className="col-span-4">Max Reps</div>
+                  </>
+                ) : ex.exerciseType === "duration" ? (
+                  <div className="col-span-8">Target Time (s or m:ss)</div>
+                ) : ex.exerciseType === "distance_duration" ? (
+                  <>
+                    <div className="col-span-4">Target ({distanceUnit})</div>
+                    <div className="col-span-4">Target Time (m:ss)</div>
+                  </>
+                ) : (
+                  <>
+                    <div className="col-span-3">
+                      {ex.exerciseType === "bodyweight_weighted"
+                        ? `Target (+${unit})`
+                        : ex.exerciseType === "bodyweight_assisted"
+                          ? `Assist (-${unit})`
+                          : `Target (${unit})`}
+                    </div>
+                    <div className="col-span-2">Min</div>
+                    <div className="col-span-3">Max Reps</div>
+                  </>
+                )}
+                <div className="col-span-2">RPE</div>
                 <div className="col-span-1" />
               </div>
 
-              {ex.sets.map((s, sIdx) => (
-                <div key={sIdx} className="grid grid-cols-12 items-center gap-2">
-                  <div className="col-span-2 text-xs font-medium text-slate-500">
-                    Set {sIdx + 1}
+              {ex.sets.map((s, sIdx) => {
+                const badge = ROUTINE_SET_TYPE_BADGE[s.setType] ?? ROUTINE_SET_TYPE_BADGE.normal;
+                return (
+                <div key={`${exIdx}-${sIdx}-${unit}-${distanceUnit}`} className="grid grid-cols-12 items-center gap-2">
+                  <div className="col-span-1 text-center">
+                    <button
+                      type="button"
+                      title="Click to cycle Normal / Warm-up / Drop / Failure"
+                      onClick={() => {
+                        const currIdx = ROUTINE_SET_TYPE_CYCLE.indexOf(s.setType);
+                        const nextType =
+                          ROUTINE_SET_TYPE_CYCLE[
+                            (currIdx + 1) % ROUTINE_SET_TYPE_CYCLE.length
+                          ];
+                        updateSet(exIdx, sIdx, { setType: nextType });
+                      }}
+                      className={`inline-flex h-6 w-6 items-center justify-center rounded text-xs font-bold ${badge.cls}`}
+                    >
+                      {badge.label || sIdx + 1}
+                    </button>
                   </div>
-                  <div className="col-span-3">
+                  {ex.exerciseType === "bodyweight_reps" ? (
+                    <>
+                      <div className="col-span-4">
+                        <input
+                          type="number"
+                          min={0}
+                          value={s.targetRepsMin ?? ""}
+                          onChange={(e) =>
+                            updateSet(exIdx, sIdx, {
+                              targetRepsMin: e.target.value ? Number(e.target.value) : null,
+                            })
+                          }
+                          placeholder="8"
+                          className="w-full rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-xs dark:border-slate-700 dark:bg-[#0B0E14]"
+                        />
+                      </div>
+                      <div className="col-span-4">
+                        <input
+                          type="number"
+                          min={0}
+                          value={s.targetRepsMax ?? ""}
+                          onChange={(e) =>
+                            updateSet(exIdx, sIdx, {
+                              targetRepsMax: e.target.value ? Number(e.target.value) : null,
+                            })
+                          }
+                          placeholder="12"
+                          className="w-full rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-xs dark:border-slate-700 dark:bg-[#0B0E14]"
+                        />
+                      </div>
+                    </>
+                  ) : ex.exerciseType === "duration" ? (
+                    <div className="col-span-8">
+                      <input
+                        type="text"
+                        defaultValue={formatDurationInput(s.targetDurationS)}
+                        onBlur={(e) =>
+                          updateSet(exIdx, sIdx, {
+                            targetDurationS: parseDurationInput(e.target.value),
+                          })
+                        }
+                        placeholder="e.g. 60 or 1:30"
+                        className="w-full rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-xs dark:border-slate-700 dark:bg-[#0B0E14]"
+                      />
+                    </div>
+                  ) : ex.exerciseType === "distance_duration" ? (
+                    <>
+                      <div className="col-span-4">
+                        <input
+                          type="number"
+                          min={0}
+                          step="0.1"
+                          defaultValue={displayDistanceNumber(s.targetDistanceM, distanceUnit)}
+                          onBlur={(e) =>
+                            updateSet(exIdx, sIdx, {
+                              targetDistanceM: parseDistanceToMeters(
+                                e.target.value,
+                                distanceUnit,
+                              ),
+                            })
+                          }
+                          placeholder="1.0"
+                          className="w-full rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-xs dark:border-slate-700 dark:bg-[#0B0E14]"
+                        />
+                      </div>
+                      <div className="col-span-4">
+                        <input
+                          type="text"
+                          defaultValue={formatDurationInput(s.targetDurationS)}
+                          onBlur={(e) =>
+                            updateSet(exIdx, sIdx, {
+                              targetDurationS: parseDurationInput(e.target.value),
+                            })
+                          }
+                          placeholder="e.g. 5:00"
+                          className="w-full rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-xs dark:border-slate-700 dark:bg-[#0B0E14]"
+                        />
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <div className="col-span-3">
+                        <input
+                          type="number"
+                          min={0}
+                          step="0.5"
+                          defaultValue={displayWeightNumber(s.targetWeightKg, unit)}
+                          onBlur={(e) =>
+                            updateSet(exIdx, sIdx, {
+                              targetWeightKg: parseWeightToKg(e.target.value, unit),
+                            })
+                          }
+                          placeholder="—"
+                          className="w-full rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-xs dark:border-slate-700 dark:bg-[#0B0E14]"
+                        />
+                      </div>
+                      <div className="col-span-2">
+                        <input
+                          type="number"
+                          min={0}
+                          value={s.targetRepsMin ?? ""}
+                          onChange={(e) =>
+                            updateSet(exIdx, sIdx, {
+                              targetRepsMin: e.target.value ? Number(e.target.value) : null,
+                            })
+                          }
+                          placeholder="8"
+                          className="w-full rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-xs dark:border-slate-700 dark:bg-[#0B0E14]"
+                        />
+                      </div>
+                      <div className="col-span-3">
+                        <input
+                          type="number"
+                          min={0}
+                          value={s.targetRepsMax ?? ""}
+                          onChange={(e) =>
+                            updateSet(exIdx, sIdx, {
+                              targetRepsMax: e.target.value ? Number(e.target.value) : null,
+                            })
+                          }
+                          placeholder="12"
+                          className="w-full rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-xs dark:border-slate-700 dark:bg-[#0B0E14]"
+                        />
+                      </div>
+                    </>
+                  )}
+                  <div className="col-span-2">
                     <input
                       type="number"
-                      step="0.5"
-                      defaultValue={displayWeightNumber(s.targetWeightKg, unit)}
-                      onBlur={(e) =>
-                        updateSet(exIdx, sIdx, {
-                          targetWeightKg: parseWeightToKg(e.target.value, unit),
-                        })
-                      }
+                      min={5}
+                      max={10}
+                      step={0.5}
+                      value={s.targetRpe ?? ""}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        if (!raw) {
+                          updateSet(exIdx, sIdx, { targetRpe: null });
+                        } else {
+                          const num = Number(raw);
+                          if (!Number.isNaN(num) && num >= 5 && num <= 10) {
+                            updateSet(exIdx, sIdx, { targetRpe: num });
+                          }
+                        }
+                      }}
                       placeholder="—"
-                      className="w-full rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-xs dark:border-slate-700 dark:bg-[#0B0E14]"
-                    />
-                  </div>
-                  <div className="col-span-3">
-                    <input
-                      type="number"
-                      value={s.targetRepsMin ?? ""}
-                      onChange={(e) =>
-                        updateSet(exIdx, sIdx, {
-                          targetRepsMin: e.target.value ? Number(e.target.value) : null,
-                        })
-                      }
-                      placeholder="8"
-                      className="w-full rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-xs dark:border-slate-700 dark:bg-[#0B0E14]"
-                    />
-                  </div>
-                  <div className="col-span-3">
-                    <input
-                      type="number"
-                      value={s.targetRepsMax ?? ""}
-                      onChange={(e) =>
-                        updateSet(exIdx, sIdx, {
-                          targetRepsMax: e.target.value ? Number(e.target.value) : null,
-                        })
-                      }
-                      placeholder="12"
                       className="w-full rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-xs dark:border-slate-700 dark:bg-[#0B0E14]"
                     />
                   </div>
@@ -569,7 +918,8 @@ function RoutineEditor({
                     </button>
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
 
             <button
@@ -587,11 +937,22 @@ function RoutineEditor({
                               targetWeightKg:
                                 item.sets[item.sets.length - 1]?.targetWeightKg ?? null,
                               targetRepsMin:
-                                item.sets[item.sets.length - 1]?.targetRepsMin ?? 8,
+                                item.sets[item.sets.length - 1]?.targetRepsMin ??
+                                (item.exerciseType === "duration" ||
+                                item.exerciseType === "distance_duration"
+                                  ? null
+                                  : 8),
                               targetRepsMax:
-                                item.sets[item.sets.length - 1]?.targetRepsMax ?? 12,
-                              targetDurationS: null,
-                              targetDistanceM: null,
+                                item.sets[item.sets.length - 1]?.targetRepsMax ??
+                                (item.exerciseType === "duration" ||
+                                item.exerciseType === "distance_duration"
+                                  ? null
+                                  : 12),
+                              targetDurationS:
+                                item.sets[item.sets.length - 1]?.targetDurationS ??
+                                (item.exerciseType === "duration" ? 60 : null),
+                              targetDistanceM:
+                                item.sets[item.sets.length - 1]?.targetDistanceM ?? null,
                               targetRpe: null,
                             },
                           ],

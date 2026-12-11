@@ -19,6 +19,8 @@ use crate::io::settings::SettingsStore;
 pub struct GhostSetDto {
     pub weight_kg: Option<f64>,
     pub reps: Option<i64>,
+    pub duration_seconds: Option<i64>,
+    pub distance_meters: Option<f64>,
     pub rpe: Option<f64>,
 }
 
@@ -49,10 +51,13 @@ pub struct WorkoutExerciseDto {
     pub exercise_name: String,
     pub equipment: String,
     pub exercise_type: String,
+    pub weight_unit_override: Option<String>,
     pub sort_order: i64,
     pub superset_id: Option<String>,
     pub rest_seconds: Option<i64>,
     pub notes: Option<String>,
+    pub best_weight_kg: Option<f64>,
+    pub best_e1rm_kg: Option<f64>,
     pub sets: Vec<WorkoutSetDto>,
 }
 
@@ -142,7 +147,7 @@ fn load_ghost_sets_for_exercise(
     let mut map = HashMap::new();
     if let Some(we_id) = last_we_id {
         let mut stmt = conn.prepare(
-            "SELECT set_index, weight_kg, reps, rpe
+            "SELECT set_index, weight_kg, reps, duration_seconds, distance_meters, rpe
              FROM workout_sets
              WHERE workout_exercise_id = ?1 AND is_completed = 1
              ORDER BY set_index ASC",
@@ -153,7 +158,9 @@ fn load_ghost_sets_for_exercise(
                 GhostSetDto {
                     weight_kg: row.get(1)?,
                     reps: row.get(2)?,
-                    rpe: row.get(3)?,
+                    duration_seconds: row.get(3)?,
+                    distance_meters: row.get(4)?,
+                    rpe: row.get(5)?,
                 },
             ))
         })?;
@@ -215,7 +222,7 @@ fn load_workout_detail(conn: &Connection, workout_id: &str) -> AppResult<Workout
         .map_err(|_| AppError::NotFound(format!("Workout {workout_id} not found")))?;
 
     let mut ex_stmt = conn.prepare(
-        "SELECT we.id, we.exercise_id, e.name, e.equipment, e.exercise_type,
+        "SELECT we.id, we.exercise_id, e.name, e.equipment, e.exercise_type, e.weight_unit_override,
                 we.sort_order, we.superset_id, we.rest_seconds, we.notes
          FROM workout_exercises we
          JOIN exercises e ON e.id = we.exercise_id
@@ -230,10 +237,13 @@ fn load_workout_detail(conn: &Connection, workout_id: &str) -> AppResult<Workout
             exercise_name: row.get(2)?,
             equipment: row.get(3)?,
             exercise_type: row.get(4)?,
-            sort_order: row.get(5)?,
-            superset_id: row.get(6)?,
-            rest_seconds: row.get(7)?,
-            notes: row.get(8)?,
+            weight_unit_override: row.get(5)?,
+            sort_order: row.get(6)?,
+            superset_id: row.get(7)?,
+            rest_seconds: row.get(8)?,
+            notes: row.get(9)?,
+            best_weight_kg: None,
+            best_e1rm_kg: None,
             sets: Vec::new(),
         })
     })?;
@@ -252,6 +262,41 @@ fn load_workout_detail(conn: &Connection, workout_id: &str) -> AppResult<Workout
     )?;
 
     for ex in &mut exercises {
+        // Load historical PR baselines excluding the current workout for real-time PR detection
+        ex.best_weight_kg = conn
+            .query_row(
+                "SELECT MAX(ws.effective_weight_kg)
+                 FROM workout_sets ws
+                 JOIN workout_exercises we ON ws.workout_exercise_id = we.id
+                 JOIN workouts w ON we.workout_id = w.id
+                 WHERE we.exercise_id = ?1
+                   AND w.status = 'completed'
+                   AND w.id != ?2
+                   AND ws.is_completed = 1
+                   AND ws.set_type != 'warmup'",
+                params![ex.exercise_id, id],
+                |r| r.get::<_, Option<f64>>(0),
+            )
+            .optional()?
+            .flatten();
+        ex.best_e1rm_kg = conn
+            .query_row(
+                "SELECT MAX(ws.e1rm_kg)
+                 FROM workout_sets ws
+                 JOIN workout_exercises we ON ws.workout_exercise_id = we.id
+                 JOIN workouts w ON we.workout_id = w.id
+                 WHERE we.exercise_id = ?1
+                   AND w.status = 'completed'
+                   AND w.id != ?2
+                   AND ws.is_completed = 1
+                   AND ws.set_type != 'warmup'
+                   AND COALESCE(ws.reps, 0) <= 15",
+                params![ex.exercise_id, id],
+                |r| r.get::<_, Option<f64>>(0),
+            )
+            .optional()?
+            .flatten();
+
         let ghosts = load_ghost_sets_for_exercise(conn, &ex.exercise_id, &id)?;
         let s_rows = set_stmt.query_map(params![ex.id], |row| {
             let set_index: i64 = row.get(2)?;
@@ -291,6 +336,71 @@ fn load_workout_detail(conn: &Connection, workout_id: &str) -> AppResult<Workout
         total_reps,
         exercises,
     })
+}
+
+fn refresh_completed_workout_if_needed(
+    tx: &rusqlite::Transaction<'_>,
+    workout_id: &str,
+    extra_exercises: Option<&HashSet<String>>,
+) -> AppResult<()> {
+    let status: Option<String> = tx
+        .query_row(
+            "SELECT status FROM workouts WHERE id = ?1",
+            params![workout_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+
+    if status.as_deref() != Some("completed") {
+        return Ok(());
+    }
+
+    let now = Utc::now().to_rfc3339();
+    let (total_volume_kg, total_working_sets, total_reps): (f64, i64, i64) = tx.query_row(
+        "SELECT COALESCE(SUM(CASE WHEN ws.set_type != 'warmup' THEN COALESCE(ws.set_volume_kg, 0) ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN ws.set_type != 'warmup' THEN 1 ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN ws.set_type != 'warmup' THEN COALESCE(ws.reps, 0) ELSE 0 END), 0)
+         FROM workout_sets ws
+         JOIN workout_exercises we ON ws.workout_exercise_id = we.id
+         WHERE we.workout_id = ?1 AND ws.is_completed = 1",
+        params![workout_id],
+        |r| Ok((round2(r.get(0)?), r.get(1)?, r.get(2)?)),
+    )?;
+
+    tx.execute(
+        "UPDATE workouts
+         SET total_volume_kg = ?1,
+             total_working_sets = ?2,
+             total_reps = ?3,
+             updated_at = ?4
+         WHERE id = ?5",
+        params![total_volume_kg, total_working_sets, total_reps, now, workout_id],
+    )?;
+
+    let mut affected: HashSet<String> = {
+        let mut stmt = tx.prepare(
+            "SELECT DISTINCT exercise_id FROM workout_exercises WHERE workout_id = ?1",
+        )?;
+        let rows = stmt.query_map(params![workout_id], |r| r.get(0))?;
+        let mut set = HashSet::new();
+        for r in rows {
+            set.insert(r?);
+        }
+        set
+    };
+    if let Some(extra) = extra_exercises {
+        for id in extra {
+            affected.insert(id.clone());
+        }
+    }
+
+    recalculate_prs_for_exercises(tx, &affected)?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn workout_get(db: State<'_, Database>, workout_id: String) -> AppResult<WorkoutDetailDto> {
+    db.with_conn(|conn| load_workout_detail(conn, &workout_id))
 }
 
 #[tauri::command]
@@ -409,11 +519,13 @@ pub fn workout_start(
                     set_type: String,
                     target_weight_kg: Option<f64>,
                     target_reps_min: Option<i64>,
+                    target_duration_s: Option<i64>,
+                    target_distance_m: Option<f64>,
                     target_rpe: Option<f64>,
                 }
                 let r_sets: Vec<RoutSet> = {
                     let mut stmt = tx.prepare(
-                        "SELECT set_index, set_type, target_weight_kg, target_reps_min, target_rpe
+                        "SELECT set_index, set_type, target_weight_kg, target_reps_min, target_duration_s, target_distance_m, target_rpe
                          FROM routine_sets WHERE routine_exercise_id = ?1 ORDER BY set_index ASC",
                     )?;
                     let rows = stmt.query_map(params![rex.id], |row| {
@@ -422,7 +534,9 @@ pub fn workout_start(
                             set_type: row.get(1)?,
                             target_weight_kg: row.get(2)?,
                             target_reps_min: row.get(3)?,
-                            target_rpe: row.get(4)?,
+                            target_duration_s: row.get(4)?,
+                            target_distance_m: row.get(5)?,
+                            target_rpe: row.get(6)?,
                         })
                     })?;
                     let mut out = Vec::new();
@@ -436,8 +550,8 @@ pub fn workout_start(
                     let ws_id = Uuid::now_v7().to_string();
                     tx.execute(
                         "INSERT INTO workout_sets
-                         (id, workout_exercise_id, set_index, set_type, weight_kg, reps, rpe, is_completed)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0)",
+                         (id, workout_exercise_id, set_index, set_type, weight_kg, reps, duration_seconds, distance_meters, rpe, is_completed)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0)",
                         params![
                             ws_id,
                             we_id,
@@ -445,6 +559,8 @@ pub fn workout_start(
                             rs.set_type,
                             rs.target_weight_kg,
                             rs.target_reps_min,
+                            rs.target_duration_s,
+                            rs.target_distance_m,
                             rs.target_rpe
                         ],
                     )?;
@@ -525,16 +641,98 @@ pub fn workout_add_exercise(
 }
 
 #[tauri::command]
+pub fn workout_update_exercise(
+    db: State<'_, Database>,
+    workout_id: String,
+    workout_exercise_id: String,
+    rest_seconds: Option<i64>,
+    notes: Option<String>,
+) -> AppResult<WorkoutDetailDto> {
+    let clamped_rest = rest_seconds.map(|r| r.clamp(0, 3600));
+    let cleaned_notes = notes.and_then(|n| {
+        let t = n.trim().to_string();
+        if t.is_empty() { None } else { Some(t) }
+    });
+    db.with_conn(|conn| {
+        conn.execute(
+            "UPDATE workout_exercises
+             SET rest_seconds = ?1, notes = ?2
+             WHERE id = ?3 AND workout_id = ?4",
+            params![clamped_rest, cleaned_notes, workout_exercise_id, workout_id],
+        )?;
+        load_workout_detail(conn, &workout_id)
+    })
+}
+
+#[tauri::command]
+pub fn workout_swap_exercise(
+    db: State<'_, Database>,
+    workout_id: String,
+    workout_exercise_id: String,
+    new_exercise_id: String,
+) -> AppResult<WorkoutDetailDto> {
+    db.with_conn(|conn| {
+        let tx = conn.transaction()?;
+
+        let old_exercise_id: Option<String> = tx
+            .query_row(
+                "SELECT exercise_id FROM workout_exercises WHERE id = ?1 AND workout_id = ?2",
+                params![workout_exercise_id, workout_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+
+        let default_rest: Option<i64> = tx
+            .query_row(
+                "SELECT default_rest_sec FROM exercises WHERE id = ?1",
+                params![new_exercise_id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten();
+
+        tx.execute(
+            "UPDATE workout_exercises
+             SET exercise_id = ?1, rest_seconds = COALESCE(rest_seconds, ?2)
+             WHERE id = ?3 AND workout_id = ?4",
+            params![new_exercise_id, default_rest, workout_exercise_id, workout_id],
+        )?;
+
+        let mut extra = HashSet::new();
+        if let Some(old_id) = old_exercise_id {
+            extra.insert(old_id);
+        }
+        refresh_completed_workout_if_needed(&tx, &workout_id, Some(&extra))?;
+        tx.commit()?;
+        load_workout_detail(conn, &workout_id)
+    })
+}
+
+#[tauri::command]
 pub fn workout_remove_exercise(
     db: State<'_, Database>,
     workout_id: String,
     workout_exercise_id: String,
 ) -> AppResult<WorkoutDetailDto> {
     db.with_conn(|conn| {
-        conn.execute(
+        let tx = conn.transaction()?;
+        let removed_ex_id: Option<String> = tx
+            .query_row(
+                "SELECT exercise_id FROM workout_exercises WHERE id = ?1 AND workout_id = ?2",
+                params![workout_exercise_id, workout_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        tx.execute(
             "DELETE FROM workout_exercises WHERE id = ?1 AND workout_id = ?2",
             params![workout_exercise_id, workout_id],
         )?;
+        let mut extra = HashSet::new();
+        if let Some(eid) = removed_ex_id {
+            extra.insert(eid);
+        }
+        refresh_completed_workout_if_needed(&tx, &workout_id, Some(&extra))?;
+        tx.commit()?;
         load_workout_detail(conn, &workout_id)
     })
 }
@@ -645,28 +843,28 @@ pub fn workout_add_set(
     workout_exercise_id: String,
 ) -> AppResult<WorkoutDetailDto> {
     db.with_conn(|conn| {
-        let last: Option<(i64, Option<f64>, Option<i64>)> = conn
+        let last: Option<(i64, Option<f64>, Option<i64>, Option<i64>, Option<f64>)> = conn
             .query_row(
-                "SELECT set_index, weight_kg, reps
+                "SELECT set_index, weight_kg, reps, duration_seconds, distance_meters
                  FROM workout_sets
                  WHERE workout_exercise_id = ?1
                  ORDER BY set_index DESC
                  LIMIT 1",
                 params![workout_exercise_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
             )
             .optional()?;
 
-        let (next_idx, weight_kg, reps) = match last {
-            Some((idx, w, r)) => (idx + 1, w, r),
-            None => (0, None, None),
+        let (next_idx, weight_kg, reps, duration_seconds, distance_meters) = match last {
+            Some((idx, w, r, dur, dist)) => (idx + 1, w, r, dur, dist),
+            None => (0, None, None, None, None),
         };
 
         let ws_id = Uuid::now_v7().to_string();
         conn.execute(
-            "INSERT INTO workout_sets (id, workout_exercise_id, set_index, set_type, weight_kg, reps, is_completed)
-             VALUES (?1, ?2, ?3, 'normal', ?4, ?5, 0)",
-            params![ws_id, workout_exercise_id, next_idx, weight_kg, reps],
+            "INSERT INTO workout_sets (id, workout_exercise_id, set_index, set_type, weight_kg, reps, duration_seconds, distance_meters, is_completed)
+             VALUES (?1, ?2, ?3, 'normal', ?4, ?5, ?6, ?7, 0)",
+            params![ws_id, workout_exercise_id, next_idx, weight_kg, reps, duration_seconds, distance_meters],
         )?;
 
         load_workout_detail(conn, &workout_id)
@@ -703,6 +901,7 @@ pub fn workout_delete_set(
             )?;
         }
 
+        refresh_completed_workout_if_needed(&tx, &workout_id, None)?;
         tx.commit()?;
         load_workout_detail(conn, &workout_id)
     })
@@ -714,24 +913,65 @@ pub fn workout_upsert_set(
     settings_store: State<'_, SettingsStore>,
     payload: UpsertWorkoutSetPayload,
 ) -> AppResult<WorkoutSetDto> {
+    if let Some(rpe) = payload.rpe {
+        if !(5.0..=10.0).contains(&rpe) {
+            return Err(AppError::Validation(
+                "RPE must be between 5.0 and 10.0".to_string(),
+            ));
+        }
+    }
+    if let Some(w) = payload.weight_kg {
+        if w < 0.0 {
+            return Err(AppError::Validation(
+                "Weight cannot be negative".to_string(),
+            ));
+        }
+    }
+    if let Some(reps) = payload.reps {
+        if reps < 0 {
+            return Err(AppError::Validation("Reps cannot be negative".to_string()));
+        }
+    }
+    if let Some(dur) = payload.duration_seconds {
+        if dur < 0 {
+            return Err(AppError::Validation(
+                "Duration cannot be negative".to_string(),
+            ));
+        }
+    }
+    if let Some(dist) = payload.distance_meters {
+        if dist < 0.0 {
+            return Err(AppError::Validation(
+                "Distance cannot be negative".to_string(),
+            ));
+        }
+    }
+
     let settings = settings_store.get()?;
     let now = Utc::now().to_rfc3339();
 
     db.with_conn(|conn| {
-        let (we_id, exercise_type, started_at, set_index): (String, String, String, i64) = conn
+        let tx = conn.transaction()?;
+        let (workout_id, we_id, exercise_type, started_at, set_index): (
+            String,
+            String,
+            String,
+            String,
+            i64,
+        ) = tx
             .query_row(
-                "SELECT ws.workout_exercise_id, e.exercise_type, w.started_at, ws.set_index
+                "SELECT w.id, ws.workout_exercise_id, e.exercise_type, w.started_at, ws.set_index
                  FROM workout_sets ws
                  JOIN workout_exercises we ON ws.workout_exercise_id = we.id
                  JOIN exercises e ON we.exercise_id = e.id
                  JOIN workouts w ON we.workout_id = w.id
                  WHERE ws.id = ?1",
                 params![payload.set_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
             )
             .map_err(|_| AppError::NotFound(format!("Set {} not found", payload.set_id)))?;
 
-        let bw = resolve_bodyweight_kg(conn, &started_at)?;
+        let bw = resolve_bodyweight_kg(&tx, &started_at)?;
         let effective_weight =
             resolve_effective_weight_kg(&exercise_type, payload.weight_kg, bw);
         let e1rm = match (effective_weight, payload.reps) {
@@ -752,7 +992,7 @@ pub fn workout_upsert_set(
             None
         };
 
-        conn.execute(
+        tx.execute(
             "UPDATE workout_sets
              SET set_type = ?1,
                  weight_kg = ?2,
@@ -781,6 +1021,9 @@ pub fn workout_upsert_set(
                 payload.set_id
             ],
         )?;
+
+        refresh_completed_workout_if_needed(&tx, &workout_id, None)?;
+        tx.commit()?;
 
         Ok(WorkoutSetDto {
             id: payload.set_id,
@@ -898,13 +1141,13 @@ pub fn workout_finish(
                         params![re_id, rid, ex_id, sort_order, ss_id, rest_sec, ex_notes],
                     )?;
 
-                    let ws_items: Vec<(i64, String, Option<f64>, Option<i64>, Option<f64>)> = {
+                    let ws_items: Vec<(i64, String, Option<f64>, Option<i64>, Option<i64>, Option<f64>, Option<f64>)> = {
                         let mut stmt = tx.prepare(
-                            "SELECT set_index, set_type, weight_kg, reps, rpe
+                            "SELECT set_index, set_type, weight_kg, reps, duration_seconds, distance_meters, rpe
                              FROM workout_sets WHERE workout_exercise_id = ?1 ORDER BY set_index ASC",
                         )?;
                         let rows = stmt.query_map(params![we_id], |r| {
-                            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+                            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?))
                         })?;
                         let mut out = Vec::new();
                         for r in rows {
@@ -913,13 +1156,13 @@ pub fn workout_finish(
                         out
                     };
 
-                    for (s_idx, s_type, w_kg, reps, rpe) in ws_items {
+                    for (s_idx, s_type, w_kg, reps, dur_s, dist_m, rpe) in ws_items {
                         let rs_id = Uuid::now_v7().to_string();
                         tx.execute(
                             "INSERT INTO routine_sets
-                             (id, routine_exercise_id, set_index, set_type, target_weight_kg, target_reps_min, target_reps_max, target_rpe)
-                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7)",
-                            params![rs_id, re_id, s_idx, s_type, w_kg, reps, rpe],
+                             (id, routine_exercise_id, set_index, set_type, target_weight_kg, target_reps_min, target_reps_max, target_duration_s, target_distance_m, target_rpe)
+                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7, ?8, ?9)",
+                            params![rs_id, re_id, s_idx, s_type, w_kg, reps, dur_s, dist_m, rpe],
                         )?;
                     }
                 }
@@ -1016,24 +1259,72 @@ pub fn workout_delete(db: State<'_, Database>, workout_id: String) -> AppResult<
     })
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkoutHistoryPageDto {
+    pub items: Vec<WorkoutHistoryItemDto>,
+    pub total_count: i64,
+    pub has_more: bool,
+}
+
 #[tauri::command]
 pub fn workout_list(
     db: State<'_, Database>,
+    query: Option<String>,
+    prs_only: Option<bool>,
     limit: Option<i64>,
-) -> AppResult<Vec<WorkoutHistoryItemDto>> {
-    let lim = limit.unwrap_or(50).clamp(1, 200);
+    offset: Option<i64>,
+) -> AppResult<WorkoutHistoryPageDto> {
+    let lim = limit.unwrap_or(20).clamp(1, 200);
+    let off = offset.unwrap_or(0).max(0);
+    let only_prs = if prs_only.unwrap_or(false) { 1_i64 } else { 0_i64 };
+    let search_pattern = query
+        .map(|q| q.trim().to_lowercase())
+        .filter(|q| !q.is_empty())
+        .map(|q| format!("%{q}%"));
+
     db.with_conn(|conn| {
+        let total_count: i64 = conn.query_row(
+            "SELECT COUNT(*)
+             FROM workouts w
+             WHERE w.status = 'completed'
+               AND (?1 IS NULL
+                    OR LOWER(w.title) LIKE ?1
+                    OR LOWER(COALESCE(w.notes, '')) LIKE ?1
+                    OR EXISTS (
+                        SELECT 1
+                        FROM workout_exercises we
+                        JOIN exercises e ON e.id = we.exercise_id
+                        WHERE we.workout_id = w.id AND LOWER(e.name) LIKE ?1
+                    ))
+               AND (?2 = 0
+                    OR EXISTS (SELECT 1 FROM personal_records pr WHERE pr.workout_id = w.id))",
+            params![search_pattern, only_prs],
+            |r| r.get(0),
+        )?;
+
         let mut stmt = conn.prepare(
             "SELECT w.id, w.title, w.notes, w.started_at, COALESCE(w.duration_seconds, 0),
                     w.total_volume_kg, w.total_working_sets, w.total_reps,
                     (SELECT COUNT(*) FROM personal_records pr WHERE pr.workout_id = w.id)
              FROM workouts w
              WHERE w.status = 'completed'
+               AND (?1 IS NULL
+                    OR LOWER(w.title) LIKE ?1
+                    OR LOWER(COALESCE(w.notes, '')) LIKE ?1
+                    OR EXISTS (
+                        SELECT 1
+                        FROM workout_exercises we
+                        JOIN exercises e ON e.id = we.exercise_id
+                        WHERE we.workout_id = w.id AND LOWER(e.name) LIKE ?1
+                    ))
+               AND (?2 = 0
+                    OR EXISTS (SELECT 1 FROM personal_records pr WHERE pr.workout_id = w.id))
              ORDER BY w.started_at DESC
-             LIMIT ?1",
+             LIMIT ?3 OFFSET ?4",
         )?;
 
-        let rows = stmt.query_map(params![lim], |r| {
+        let rows = stmt.query_map(params![search_pattern, only_prs, lim, off], |r| {
             Ok(WorkoutHistoryItemDto {
                 id: r.get(0)?,
                 title: r.get(1)?,
@@ -1073,6 +1364,255 @@ pub fn workout_list(
             }
         }
 
-        Ok(items)
+        let has_more = (off + (items.len() as i64)) < total_count;
+        Ok(WorkoutHistoryPageDto {
+            items,
+            total_count,
+            has_more,
+        })
+    })
+}
+
+#[tauri::command]
+pub fn workout_repeat(
+    db: State<'_, Database>,
+    source_workout_id: String,
+) -> AppResult<WorkoutDetailDto> {
+    let now = Utc::now().to_rfc3339();
+    db.with_conn(|conn| {
+        if let Some(existing_id) = conn
+            .query_row(
+                "SELECT id FROM workouts WHERE status = 'in_progress' ORDER BY started_at DESC LIMIT 1",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?
+        {
+            return load_workout_detail(conn, &existing_id);
+        }
+
+        let tx = conn.transaction()?;
+        let (title, routine_id): (String, Option<String>) = tx
+            .query_row(
+                "SELECT title, routine_id FROM workouts WHERE id = ?1",
+                params![source_workout_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map_err(|_| {
+                AppError::NotFound(format!("Workout {source_workout_id} not found"))
+            })?;
+
+        let new_workout_id = Uuid::now_v7().to_string();
+        tx.execute(
+            "INSERT INTO workouts
+             (id, routine_id, title, notes, status, started_at, ended_at, duration_seconds,
+              total_volume_kg, total_working_sets, total_reps, created_at, updated_at)
+             VALUES (?1, ?2, ?3, NULL, 'in_progress', ?4, NULL, NULL, 0, 0, 0, ?4, ?4)",
+            params![new_workout_id, routine_id, title, now],
+        )?;
+
+        let src_exercises: Vec<(String, String, i64, Option<String>, Option<i64>, Option<String>)> = {
+            let mut stmt = tx.prepare(
+                "SELECT id, exercise_id, sort_order, superset_id, rest_seconds, notes
+                 FROM workout_exercises WHERE workout_id = ?1 ORDER BY sort_order ASC",
+            )?;
+            let rows = stmt.query_map(params![source_workout_id], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            })?;
+            let mut out = Vec::new();
+            for r in rows {
+                out.push(r?);
+            }
+            out
+        };
+
+        let mut ss_remap: HashMap<String, String> = HashMap::new();
+        for (src_we_id, ex_id, sort_order, ss_id, rest_sec, ex_notes) in src_exercises {
+            let new_ss = ss_id.map(|tok| {
+                ss_remap
+                    .entry(tok)
+                    .or_insert_with(|| Uuid::now_v7().to_string())
+                    .clone()
+            });
+            let new_we_id = Uuid::now_v7().to_string();
+            tx.execute(
+                "INSERT INTO workout_exercises
+                 (id, workout_id, exercise_id, sort_order, superset_id, rest_seconds, notes)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    new_we_id,
+                    new_workout_id,
+                    ex_id,
+                    sort_order,
+                    new_ss,
+                    rest_sec,
+                    ex_notes
+                ],
+            )?;
+
+            let src_sets: Vec<(
+                i64,
+                String,
+                Option<f64>,
+                Option<i64>,
+                Option<i64>,
+                Option<f64>,
+                Option<f64>,
+            )> = {
+                let mut stmt = tx.prepare(
+                    "SELECT set_index, set_type, weight_kg, reps, duration_seconds, distance_meters, rpe
+                     FROM workout_sets WHERE workout_exercise_id = ?1 ORDER BY set_index ASC",
+                )?;
+                let rows = stmt.query_map(params![src_we_id], |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                    ))
+                })?;
+                let mut out = Vec::new();
+                for r in rows {
+                    out.push(r?);
+                }
+                out
+            };
+
+            for (s_idx, s_type, w, reps, dur, dist, rpe) in src_sets {
+                let new_ws_id = Uuid::now_v7().to_string();
+                tx.execute(
+                    "INSERT INTO workout_sets
+                     (id, workout_exercise_id, set_index, set_type, weight_kg, reps, duration_seconds, distance_meters, rpe, is_completed)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0)",
+                    params![new_ws_id, new_we_id, s_idx, s_type, w, reps, dur, dist, rpe],
+                )?;
+            }
+        }
+
+        tx.commit()?;
+        load_workout_detail(conn, &new_workout_id)
+    })
+}
+
+#[tauri::command]
+pub fn workout_save_as_routine(
+    db: State<'_, Database>,
+    workout_id: String,
+    routine_name: Option<String>,
+) -> AppResult<String> {
+    let now = Utc::now().to_rfc3339();
+    db.with_conn(|conn| {
+        let tx = conn.transaction()?;
+
+        let (wk_title, wk_notes): (String, Option<String>) = tx
+            .query_row(
+                "SELECT title, notes FROM workouts WHERE id = ?1",
+                params![workout_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map_err(|_| AppError::NotFound(format!("Workout {workout_id} not found")))?;
+
+        let final_name = routine_name
+            .map(|n| n.trim().to_string())
+            .filter(|n| !n.is_empty())
+            .unwrap_or(wk_title);
+
+        let next_order: i64 = tx.query_row(
+            "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM routines",
+            [],
+            |r| r.get(0),
+        )?;
+
+        let routine_id = Uuid::now_v7().to_string();
+        tx.execute(
+            "INSERT INTO routines (id, folder_id, name, notes, sort_order, is_archived, created_at, updated_at)
+             VALUES (?1, NULL, ?2, ?3, ?4, 0, ?5, ?5)",
+            params![routine_id, final_name, wk_notes, next_order, now],
+        )?;
+
+        let we_items: Vec<(String, String, i64, Option<String>, Option<i64>, Option<String>)> = {
+            let mut stmt = tx.prepare(
+                "SELECT id, exercise_id, sort_order, superset_id, rest_seconds, notes
+                 FROM workout_exercises WHERE workout_id = ?1 ORDER BY sort_order ASC",
+            )?;
+            let rows = stmt.query_map(params![workout_id], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            })?;
+            let mut out = Vec::new();
+            for r in rows {
+                out.push(r?);
+            }
+            out
+        };
+
+        for (we_id, ex_id, sort_order, ss_id, rest_sec, ex_notes) in we_items {
+            let re_id = Uuid::now_v7().to_string();
+            tx.execute(
+                "INSERT INTO routine_exercises (id, routine_id, exercise_id, sort_order, superset_id, rest_seconds, notes)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![re_id, routine_id, ex_id, sort_order, ss_id, rest_sec, ex_notes],
+            )?;
+
+            let ws_items: Vec<(
+                i64,
+                String,
+                Option<f64>,
+                Option<i64>,
+                Option<i64>,
+                Option<f64>,
+                Option<f64>,
+            )> = {
+                let mut stmt = tx.prepare(
+                    "SELECT set_index, set_type, weight_kg, reps, duration_seconds, distance_meters, rpe
+                     FROM workout_sets WHERE workout_exercise_id = ?1 ORDER BY set_index ASC",
+                )?;
+                let rows = stmt.query_map(params![we_id], |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                    ))
+                })?;
+                let mut out = Vec::new();
+                for r in rows {
+                    out.push(r?);
+                }
+                out
+            };
+
+            for (s_idx, s_type, w, reps, dur, dist, rpe) in ws_items {
+                let rs_id = Uuid::now_v7().to_string();
+                tx.execute(
+                    "INSERT INTO routine_sets
+                     (id, routine_exercise_id, set_index, set_type, target_weight_kg, target_reps_min, target_reps_max, target_duration_s, target_distance_m, target_rpe)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7, ?8, ?9)",
+                    params![rs_id, re_id, s_idx, s_type, w, reps, dur, dist, rpe],
+                )?;
+            }
+        }
+
+        tx.commit()?;
+        Ok(final_name)
     })
 }

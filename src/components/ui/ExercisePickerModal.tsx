@@ -6,9 +6,11 @@ import { formatEquipment } from "../../lib/units";
 import { ExerciseFormModal, ExerciseThumb } from "./ExerciseFormModal";
 
 export function ExercisePickerModal({
+  title = "Add Exercise",
   onSelect,
   onClose,
 }: {
+  title?: string;
   onSelect: (exercise: Exercise) => void;
   onClose: () => void;
 }) {
@@ -35,7 +37,7 @@ export function ExercisePickerModal({
       <div className="flex max-h-[82vh] w-full max-w-xl flex-col rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-[#131822]">
         <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4 dark:border-slate-800">
           <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-            Add Exercise
+            {title}
           </h2>
           <button
             onClick={onClose}

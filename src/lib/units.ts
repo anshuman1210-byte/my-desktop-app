@@ -1,5 +1,74 @@
 const KG_TO_LB = 2.20462262185;
 const CM_TO_IN = 0.3937007874;
+const METERS_PER_KM = 1000;
+const METERS_PER_MI = 1609.344;
+
+export function extractErrorMessage(err: unknown, fallback = "Operation failed"): string {
+  if (typeof err === "string" && err.trim()) return err;
+  if (err && typeof err === "object") {
+    if ("message" in err && typeof (err as { message: unknown }).message === "string") {
+      return (err as { message: string }).message;
+    }
+  }
+  return fallback;
+}
+
+export function displayDistanceNumber(
+  meters: number | null,
+  unit: "km" | "mi",
+): string {
+  if (meters === null || Number.isNaN(meters)) return "";
+  const divisor = unit === "mi" ? METERS_PER_MI : METERS_PER_KM;
+  const val = Math.round((meters / divisor) * 100) / 100;
+  return String(val);
+}
+
+export function parseDistanceToMeters(
+  raw: string,
+  unit: "km" | "mi",
+): number | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const num = Number(trimmed);
+  if (Number.isNaN(num) || num < 0) return null;
+  const mult = unit === "mi" ? METERS_PER_MI : METERS_PER_KM;
+  return Math.round(num * mult * 100) / 100;
+}
+
+export function formatDistance(meters: number, unit: "km" | "mi"): string {
+  const divisor = unit === "mi" ? METERS_PER_MI : METERS_PER_KM;
+  const val = Math.round((meters / divisor) * 100) / 100;
+  return `${val} ${unit}`;
+}
+
+export function formatDurationInput(seconds: number | null): string {
+  if (seconds === null || Number.isNaN(seconds)) return "";
+  const s = Math.max(0, Math.round(seconds));
+  if (s < 60) return String(s);
+  const mins = Math.floor(s / 60);
+  const rem = s % 60;
+  return `${mins}:${String(rem).padStart(2, "0")}`;
+}
+
+/** Parses seconds ("90") or mm:ss ("1:30") or hh:mm:ss ("1:05:30") into integer seconds. */
+export function parseDurationInput(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (trimmed.includes(":")) {
+    const parts = trimmed.split(":").map((p) => Number(p.trim()));
+    if (parts.some((n) => Number.isNaN(n) || n < 0)) return null;
+    if (parts.length === 2) {
+      return Math.round(parts[0] * 60 + parts[1]);
+    }
+    if (parts.length === 3) {
+      return Math.round(parts[0] * 3600 + parts[1] * 60 + parts[2]);
+    }
+    return null;
+  }
+  const num = Number(trimmed);
+  if (Number.isNaN(num) || num < 0) return null;
+  return Math.round(num);
+}
 
 export function kgToLb(kg: number): number {
   return Math.round(kg * KG_TO_LB * 10) / 10;

@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use chrono::{DateTime, Datelike, Duration, NaiveDate, Utc};
+use chrono::{DateTime, Datelike, Duration, Local, NaiveDate, Utc};
 use rusqlite::params;
 use serde::Serialize;
 use tauri::State;
@@ -98,16 +98,23 @@ fn cutoff_iso(days: Option<i64>) -> Option<String> {
     }
 }
 
-fn week_start_monday(date: NaiveDate) -> NaiveDate {
-    let offset = date.weekday().num_days_from_monday() as i64;
+fn week_start_for(date: NaiveDate, week_starts_on: &str) -> NaiveDate {
+    let offset = if week_starts_on == "sunday" {
+        date.weekday().num_days_from_sunday() as i64
+    } else {
+        date.weekday().num_days_from_monday() as i64
+    };
     date - Duration::days(offset)
 }
 
 #[tauri::command]
 pub fn analytics_overview(
     db: State<'_, Database>,
+    settings_store: State<'_, SettingsStore>,
     days: Option<i64>,
 ) -> AppResult<AnalyticsOverviewDto> {
+    let settings = settings_store.get()?;
+    let week_starts_on = settings.analytics.week_starts_on;
     let cutoff = cutoff_iso(days);
 
     db.with_conn(|conn| {
@@ -139,11 +146,11 @@ pub fn analytics_overview(
         for r in rows {
             let (started_at, dur, vol, sets) = r?;
             if let Ok(dt) = DateTime::parse_from_rfc3339(&started_at) {
-                let d = dt.date_naive();
-                let wk = week_start_monday(d);
+                let d = dt.with_timezone(&Local).date_naive();
+                let wk = week_start_for(d, &week_starts_on);
                 active_weeks.insert(wk);
 
-                // Consistency map always covers recent 180 days regardless of chart range
+                // Consistency map covers all days in local timezone regardless of chart range
                 let day_key = d.format("%Y-%m-%d").to_string();
                 let d_entry = day_map.entry(day_key).or_insert((0, 0.0));
                 d_entry.0 += 1;
@@ -169,8 +176,8 @@ pub fn analytics_overview(
         }
 
         // Compute current weekly training streak (consecutive weeks with >=1 workout)
-        let today = Utc::now().date_naive();
-        let mut cursor_week = week_start_monday(today);
+        let today = Local::now().date_naive();
+        let mut cursor_week = week_start_for(today, &week_starts_on);
         if !active_weeks.contains(&cursor_week) {
             cursor_week -= Duration::days(7);
         }
@@ -395,7 +402,7 @@ pub fn analytics_exercise_progress(
             }
 
             let date = DateTime::parse_from_rfc3339(&started_at)
-                .map(|dt| dt.format("%Y-%m-%d").to_string())
+                .map(|dt| dt.with_timezone(&Local).format("%Y-%m-%d").to_string())
                 .unwrap_or(started_at);
 
             points.push(ExerciseProgressPoint {
@@ -417,6 +424,43 @@ pub fn analytics_exercise_progress(
             all_time_max_weight_kg,
             points,
         })
+    })
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LoggedExerciseSummaryDto {
+    pub exercise_id: String,
+    pub exercise_name: String,
+    pub session_count: i64,
+}
+
+#[tauri::command]
+pub fn analytics_logged_exercises(
+    db: State<'_, Database>,
+) -> AppResult<Vec<LoggedExerciseSummaryDto>> {
+    db.with_conn(|conn| {
+        let mut stmt = conn.prepare(
+            "SELECT e.id, e.name, COUNT(DISTINCT w.id) AS sess_count
+             FROM workout_exercises we
+             JOIN workouts w ON w.id = we.workout_id
+             JOIN exercises e ON e.id = we.exercise_id
+             WHERE w.status = 'completed'
+             GROUP BY e.id, e.name
+             ORDER BY sess_count DESC, e.name COLLATE NOCASE ASC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(LoggedExerciseSummaryDto {
+                exercise_id: r.get(0)?,
+                exercise_name: r.get(1)?,
+                session_count: r.get(2)?,
+            })
+        })?;
+        let mut items = Vec::new();
+        for r in rows {
+            items.push(r?);
+        }
+        Ok(items)
     })
 }
 

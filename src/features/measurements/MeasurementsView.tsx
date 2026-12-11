@@ -13,6 +13,7 @@ import { Camera, Columns2, Plus, Ruler, Trash2 } from "lucide-react";
 import { ipc, MeasurementMetric, ProgressPhoto } from "../../lib/ipc";
 import { cmToIn, inToCm, kgToLb, lbToKg } from "../../lib/units";
 import { useSettingsStore } from "../../stores/useSettingsStore";
+import { ConfirmDialog } from "../../components/ui/ConfirmDialog";
 
 const RANGES: { label: string; days: number | null }[] = [
   { label: "30D", days: 30 },
@@ -435,29 +436,40 @@ function MetricsPanel() {
   );
 }
 
-async function compressImageToBase64(file: File): Promise<{ base64: string; mime: string }> {
+function renderScaledJpegBase64(
+  img: HTMLImageElement,
+  maxDim: number,
+  quality: number,
+): string {
+  const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(img.width * scale));
+  canvas.height = Math.max(1, Math.round(img.height * scale));
+  const ctx = canvas.getContext("2d");
+  if (!ctx) {
+    throw new Error("Canvas unavailable");
+  }
+  ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+  const dataUrl = canvas.toDataURL("image/jpeg", quality);
+  return dataUrl.split(",")[1] ?? "";
+}
+
+async function compressImageWithThumb(
+  file: File,
+): Promise<{ base64: string; thumbBase64: string; mime: string }> {
   return new Promise((resolve, reject) => {
     const img = new Image();
     const url = URL.createObjectURL(file);
     img.onload = () => {
-      const maxDim = 1280;
-      const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
-      const canvas = document.createElement("canvas");
-      canvas.width = Math.round(img.width * scale);
-      canvas.height = Math.round(img.height * scale);
-      const ctx = canvas.getContext("2d");
-      if (!ctx) {
+      try {
+        const base64 = renderScaledJpegBase64(img, 1280, 0.82);
+        const thumbBase64 = renderScaledJpegBase64(img, 320, 0.72);
         URL.revokeObjectURL(url);
-        reject(new Error("Canvas unavailable"));
-        return;
+        resolve({ base64, thumbBase64, mime: "image/jpeg" });
+      } catch (err) {
+        URL.revokeObjectURL(url);
+        reject(err instanceof Error ? err : new Error("Failed to compress image"));
       }
-      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-      const dataUrl = canvas.toDataURL("image/jpeg", 0.82);
-      URL.revokeObjectURL(url);
-      resolve({
-        base64: dataUrl.split(",")[1] ?? "",
-        mime: "image/jpeg",
-      });
     };
     img.onerror = () => {
       URL.revokeObjectURL(url);
@@ -476,6 +488,7 @@ function PhotosPanel() {
     null,
     null,
   ]);
+  const [deletingPhoto, setDeletingPhoto] = useState<ProgressPhoto | null>(null);
 
   const photosQuery = useQuery({
     queryKey: ["progressPhotos"],
@@ -484,9 +497,10 @@ function PhotosPanel() {
 
   const savePhotoMut = useMutation({
     mutationFn: async (file: File) => {
-      const { base64, mime } = await compressImageToBase64(file);
+      const { base64, thumbBase64, mime } = await compressImageWithThumb(file);
       return ipc.savePhotoBase64({
         dataBase64: base64,
+        thumbBase64,
         mimeType: mime,
         pose,
         recordedAt: `${date}T12:00:00Z`,
@@ -500,7 +514,12 @@ function PhotosPanel() {
 
   const deletePhotoMut = useMutation({
     mutationFn: ipc.deletePhoto,
-    onSuccess: () => {
+    onSuccess: (_res, deletedId) => {
+      setCompareIds(([l, r]) => [
+        l === deletedId ? null : l,
+        r === deletedId ? null : r,
+      ]);
+      setDeletingPhoto(null);
       queryClient.invalidateQueries({ queryKey: ["progressPhotos"] });
     },
   });
@@ -581,27 +600,7 @@ function PhotosPanel() {
           </div>
           <div className="grid grid-cols-2 gap-4">
             {[leftPhoto, rightPhoto].map((p, idx) => (
-              <div
-                key={idx}
-                className="flex flex-col items-center rounded-lg bg-slate-100 p-2 dark:bg-[#0B0E14]"
-              >
-                {p ? (
-                  <>
-                    <img
-                      src={p.dataUrl}
-                      alt={p.pose}
-                      className="max-h-80 rounded object-contain"
-                    />
-                    <span className="mt-2 text-xs text-slate-500">
-                      {p.recordedAt.slice(0, 10)} · {p.pose}
-                    </span>
-                  </>
-                ) : (
-                  <div className="flex h-60 items-center text-xs text-slate-500">
-                    Click another photo below to compare
-                  </div>
-                )}
-              </div>
+              <ComparePhotoSlot key={p?.id ?? `empty-${idx}`} photo={p} />
             ))}
           </div>
         </div>
@@ -631,8 +630,9 @@ function PhotosPanel() {
                   className="block aspect-[3/4] w-full overflow-hidden bg-slate-950"
                 >
                   <img
-                    src={p.dataUrl}
+                    src={p.thumbDataUrl}
                     alt={p.pose}
+                    loading="lazy"
                     className="h-full w-full object-cover transition hover:scale-105"
                   />
                 </button>
@@ -646,7 +646,8 @@ function PhotosPanel() {
                     </div>
                   </div>
                   <button
-                    onClick={() => deletePhotoMut.mutate(p.id)}
+                    onClick={() => setDeletingPhoto(p)}
+                    title="Delete photo"
                     className="rounded p-1 text-slate-400 hover:text-rose-500"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
@@ -655,6 +656,47 @@ function PhotosPanel() {
               </div>
             );
           })}
+        </div>
+      )}
+
+      {deletingPhoto && (
+        <ConfirmDialog
+          title="Delete Progress Photo?"
+          description={`Permanently delete this ${deletingPhoto.pose} photo from ${deletingPhoto.recordedAt.slice(0, 10)}? The file will be removed from local disk.`}
+          confirmLabel="Delete Photo"
+          isPending={deletePhotoMut.isPending}
+          onCancel={() => setDeletingPhoto(null)}
+          onConfirm={() => deletePhotoMut.mutate(deletingPhoto.id)}
+        />
+      )}
+    </div>
+  );
+}
+
+function ComparePhotoSlot({ photo }: { photo: ProgressPhoto | null }) {
+  const fullQuery = useQuery({
+    queryKey: ["progressPhotoFull", photo?.id],
+    queryFn: () => ipc.getPhotoFull(photo!.id),
+    enabled: !!photo,
+    staleTime: 5 * 60 * 1000,
+  });
+
+  return (
+    <div className="flex flex-col items-center rounded-lg bg-slate-100 p-2 dark:bg-[#0B0E14]">
+      {photo ? (
+        <>
+          <img
+            src={fullQuery.data ?? photo.thumbDataUrl}
+            alt={photo.pose}
+            className="max-h-80 rounded object-contain"
+          />
+          <span className="mt-2 text-xs text-slate-500">
+            {photo.recordedAt.slice(0, 10)} · {photo.pose}
+          </span>
+        </>
+      ) : (
+        <div className="flex h-60 items-center text-xs text-slate-500">
+          Click another photo below to compare
         </div>
       )}
     </div>

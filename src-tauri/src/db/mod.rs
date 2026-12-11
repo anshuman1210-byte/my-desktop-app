@@ -76,6 +76,66 @@ impl Database {
         Ok(())
     }
 
+    /// Safely replaces the active profile's SQLite database file with `backup_path`,
+    /// after validating the backup file and checkpointing/closing the active connection.
+    pub fn restore_from(&self, backup_path: impl AsRef<Path>) -> AppResult<()> {
+        let backup_path = backup_path.as_ref();
+        if !backup_path.is_file() {
+            return Err(AppError::NotFound(format!(
+                "Backup file not found: {}",
+                backup_path.display()
+            )));
+        }
+
+        // Validate backup SQLite file before touching active database
+        {
+            let check_conn = Connection::open(backup_path)?;
+            let integrity: String =
+                check_conn.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
+            if integrity.to_lowercase() != "ok" {
+                return Err(AppError::Validation(format!(
+                    "Backup failed SQLite integrity check: {integrity}"
+                )));
+            }
+            let has_workouts: i64 = check_conn.query_row(
+                "SELECT COUNT(1) FROM sqlite_master WHERE type = 'table' AND name = 'workouts'",
+                [],
+                |r| r.get(0),
+            )?;
+            if has_workouts == 0 {
+                return Err(AppError::Validation(
+                    "Selected file is not a valid IronLog database backup".to_string(),
+                ));
+            }
+        }
+
+        let mut guard = self
+            .inner
+            .lock()
+            .map_err(|_| AppError::Internal("Database mutex poisoned".to_string()))?;
+
+        let target_path = guard.path.clone();
+        let _ = guard.conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+
+        // Temporarily swap to an in-memory connection so the OS file handles on target_path close cleanly
+        let placeholder = Connection::open_in_memory()?;
+        let old_conn = std::mem::replace(&mut guard.conn, placeholder);
+        drop(old_conn);
+
+        // Remove any stale WAL/SHM sidecar files before replacing the main DB file
+        let mut wal_os = target_path.as_os_str().to_os_string();
+        wal_os.push("-wal");
+        let _ = fs::remove_file(PathBuf::from(wal_os));
+
+        let mut shm_os = target_path.as_os_str().to_os_string();
+        shm_os.push("-shm");
+        let _ = fs::remove_file(PathBuf::from(shm_os));
+
+        fs::copy(backup_path, &target_path)?;
+        guard.conn = Self::open_and_init_conn(&target_path)?;
+        Ok(())
+    }
+
     #[cfg(test)]
     pub fn open_in_memory() -> AppResult<Self> {
         let mut conn = Connection::open_in_memory()?;

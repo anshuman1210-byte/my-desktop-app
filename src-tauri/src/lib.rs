@@ -39,10 +39,31 @@ pub fn run() {
             app.manage(settings_store);
             Ok(())
         })
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { .. } = event {
+                let app = window.app_handle();
+                if let (Some(db), Some(settings_store)) = (
+                    app.try_state::<Database>(),
+                    app.try_state::<SettingsStore>(),
+                ) {
+                    if let Ok(settings) = settings_store.get() {
+                        if settings.backup.auto_backup_on_close {
+                            if let Err(err) =
+                                commands::portability::run_sqlite_backup(app, &db, &settings)
+                            {
+                                eprintln!("IronLog auto-backup on close failed: {err}");
+                            }
+                        }
+                    }
+                }
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             commands::exercises::exercise_list_muscles,
             commands::exercises::exercise_search,
             commands::exercises::exercise_create_custom,
+            commands::exercises::exercise_update,
+            commands::exercises::exercise_archive,
             commands::settings::settings_get,
             commands::settings::settings_update,
             commands::settings::app_get_bootstrap_info,
@@ -51,11 +72,15 @@ pub fn run() {
             commands::routines::routine_folder_upsert,
             commands::routines::routine_folder_delete,
             commands::routines::routine_save,
+            commands::routines::routine_duplicate,
             commands::routines::routine_delete,
+            commands::workouts::workout_get,
             commands::workouts::workout_get_active,
             commands::workouts::workout_start,
             commands::workouts::workout_update_meta,
             commands::workouts::workout_add_exercise,
+            commands::workouts::workout_update_exercise,
+            commands::workouts::workout_swap_exercise,
             commands::workouts::workout_remove_exercise,
             commands::workouts::workout_move_exercise,
             commands::workouts::workout_toggle_superset,
@@ -66,9 +91,12 @@ pub fn run() {
             commands::workouts::workout_discard,
             commands::workouts::workout_delete,
             commands::workouts::workout_list,
+            commands::workouts::workout_repeat,
+            commands::workouts::workout_save_as_routine,
             commands::analytics::analytics_overview,
             commands::analytics::analytics_muscle_volume,
             commands::analytics::analytics_exercise_progress,
+            commands::analytics::analytics_logged_exercises,
             commands::analytics::analytics_pr_ledger,
             commands::measurements::measurement_list_metrics,
             commands::measurements::measurement_create_metric,
@@ -77,10 +105,13 @@ pub fn run() {
             commands::measurements::measurement_series,
             commands::measurements::photo_save_base64,
             commands::measurements::photo_list,
+            commands::measurements::photo_get_full,
             commands::measurements::photo_delete,
             commands::portability::backup_create_sqlite,
+            commands::portability::backup_restore_sqlite,
             commands::portability::backup_list,
             commands::portability::export_full_json,
+            commands::portability::export_workouts_csv,
             commands::portability::import_full_json,
             commands::portability::import_csv,
             commands::profiles::profile_list,

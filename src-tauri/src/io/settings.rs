@@ -182,6 +182,14 @@ impl SettingsStore {
         if !matches!(settings.analytics.e1rm_formula.as_str(), "epley" | "brzycki") {
             return Err(AppError::Validation("Invalid e1RM formula".to_string()));
         }
+        if !matches!(settings.analytics.week_starts_on.as_str(), "monday" | "sunday") {
+            return Err(AppError::Validation("Invalid week start day".to_string()));
+        }
+        if !(0.0..=1.0).contains(&settings.analytics.secondary_muscle_factor) {
+            return Err(AppError::Validation(
+                "Secondary muscle factor must be between 0.0 and 1.0".to_string(),
+            ));
+        }
         Ok(())
     }
 
