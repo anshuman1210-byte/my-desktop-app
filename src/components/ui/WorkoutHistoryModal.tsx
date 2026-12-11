@@ -37,6 +37,17 @@ export function WorkoutHistoryModal({
     }
   }, [detailQuery.data]);
 
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !showPicker) {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [showPicker, onClose]);
+
   const invalidateAnalyticsAndHistory = () => {
     queryClient.invalidateQueries({ queryKey: ["workoutDetail", workoutId] });
     queryClient.invalidateQueries({ queryKey: ["workoutHistory"] });

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Dumbbell, Info, Pause, Play, X } from "lucide-react";
 import { getExerciseGifUrl, getExerciseGuide } from "../../lib/exerciseGuides";
 import { formatEquipment, formatExerciseType } from "../../lib/units";
@@ -79,6 +79,17 @@ export function ExerciseFormModal({
   const [paused, setPaused] = useState(false);
   const gifUrl = getExerciseGifUrl(exercise.id);
   const guide = getExerciseGuide(exercise.id);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
 
   const labelMuscle = (id: string) =>
     muscleNameMap?.get(id) ??

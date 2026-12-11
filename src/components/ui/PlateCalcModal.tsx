@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Calculator, X } from "lucide-react";
 import { calculatePlates } from "../../lib/units";
 import { useSettingsStore } from "../../stores/useSettingsStore";
@@ -36,12 +36,30 @@ export function PlateCalcModal({
   const [target, setTarget] = useState(
     String(initialWeight ?? (unit === "lb" ? 135 : 60)),
   );
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
   const parsed = Number(target) || 0;
   const result = calculatePlates(parsed, barWeight, plates);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs">
-      <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-800 dark:bg-[#131822]">
+    <div
+      onClick={onClose}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-800 dark:bg-[#131822]"
+      >
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Calculator className="h-4 w-4 text-blue-500" />

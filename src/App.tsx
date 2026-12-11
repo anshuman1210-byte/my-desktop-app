@@ -14,11 +14,13 @@ import {
   Timer,
   User,
 } from "lucide-react";
-import { ipc } from "./lib/ipc";
+import { Exercise, ipc } from "./lib/ipc";
 import { formatDuration } from "./lib/units";
 import { useSettingsStore } from "./stores/useSettingsStore";
 import { useTimerStore } from "./stores/useTimerStore";
 import { CommandPalette } from "./components/ui/CommandPalette";
+import { PlateCalcModal } from "./components/ui/PlateCalcModal";
+import { ExerciseFormModal } from "./components/ui/ExerciseFormModal";
 import { ExercisesView } from "./features/exercises/ExercisesView";
 import { RoutinesView } from "./features/routines/RoutinesView";
 import { LoggerView } from "./features/logger/LoggerView";
@@ -50,6 +52,8 @@ export default function App() {
   const queryClient = useQueryClient();
   const [activeNav, setActiveNav] = useState<NavKey>("logger");
   const [showPalette, setShowPalette] = useState(false);
+  const [showGlobalPlateCalc, setShowGlobalPlateCalc] = useState(false);
+  const [paletteExercise, setPaletteExercise] = useState<Exercise | null>(null);
   const [showProfileMenu, setShowProfileMenu] = useState(false);
   const hydrateSettings = useSettingsStore((s) => s.hydrate);
   const timerSoundEnabled = useSettingsStore(
@@ -321,6 +325,20 @@ export default function App() {
           onNavigate={setActiveNav}
           onStartEmptyWorkout={() => startWorkoutMut.mutate(undefined)}
           onStartRoutine={(routineId) => startWorkoutMut.mutate(routineId)}
+          onOpenPlateCalc={() => setShowGlobalPlateCalc(true)}
+          onPreviewExercise={(ex) => setPaletteExercise(ex)}
+          onSwitchProfile={(profileId) => switchProfileMut.mutate(profileId)}
+        />
+      )}
+
+      {showGlobalPlateCalc && (
+        <PlateCalcModal onClose={() => setShowGlobalPlateCalc(false)} />
+      )}
+
+      {paletteExercise && (
+        <ExerciseFormModal
+          exercise={paletteExercise}
+          onClose={() => setPaletteExercise(null)}
         />
       )}
     </div>

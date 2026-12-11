@@ -1363,6 +1363,18 @@ export function SetRowEditor({
     }
   };
 
+  const handleInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      if (!setRow.isCompleted) {
+        void toggleComplete();
+      } else {
+        void persist();
+      }
+      e.currentTarget.blur();
+    }
+  };
+
   const applyGhost = () => {
     if (!setRow.previous) return;
     const w = displayWeightNumber(setRow.previous.weightKg, unit);
@@ -1432,6 +1444,7 @@ export function SetRowEditor({
               value={repsStr}
               onChange={(e) => setRepsStr(e.target.value)}
               onBlur={() => void persist()}
+              onKeyDown={handleInputKeyDown}
               placeholder="0"
               className="w-full rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-medium text-slate-900 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
             />
@@ -1443,6 +1456,7 @@ export function SetRowEditor({
               value={durationStr}
               onChange={(e) => setDurationStr(e.target.value)}
               onBlur={() => void persist()}
+              onKeyDown={handleInputKeyDown}
               placeholder="e.g. 60 or 1:30"
               className="w-full rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-medium text-slate-900 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
             />
@@ -1457,6 +1471,7 @@ export function SetRowEditor({
                 value={distanceStr}
                 onChange={(e) => setDistanceStr(e.target.value)}
                 onBlur={() => void persist()}
+                onKeyDown={handleInputKeyDown}
                 placeholder="0.0"
                 className="w-full rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-medium text-slate-900 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
               />
@@ -1467,6 +1482,7 @@ export function SetRowEditor({
                 value={durationStr}
                 onChange={(e) => setDurationStr(e.target.value)}
                 onBlur={() => void persist()}
+                onKeyDown={handleInputKeyDown}
                 placeholder="m:ss"
                 className="w-full rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-medium text-slate-900 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
               />
@@ -1482,6 +1498,7 @@ export function SetRowEditor({
                 value={weightStr}
                 onChange={(e) => setWeightStr(e.target.value)}
                 onBlur={() => void persist()}
+                onKeyDown={handleInputKeyDown}
                 placeholder="0"
                 className="w-full rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-medium text-slate-900 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
               />
@@ -1494,6 +1511,7 @@ export function SetRowEditor({
                 value={repsStr}
                 onChange={(e) => setRepsStr(e.target.value)}
                 onBlur={() => void persist()}
+                onKeyDown={handleInputKeyDown}
                 placeholder="0"
                 className="w-full rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-medium text-slate-900 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
               />
@@ -1514,6 +1532,7 @@ export function SetRowEditor({
                 if (saveError) setSaveError(null);
               }}
               onBlur={() => void persist()}
+              onKeyDown={handleInputKeyDown}
               placeholder="—"
               className={`w-full rounded-md border bg-slate-50 px-2 py-1 text-xs text-slate-900 focus:border-blue-500 focus:outline-none dark:bg-[#0B0E14] dark:text-slate-100 ${
                 saveError

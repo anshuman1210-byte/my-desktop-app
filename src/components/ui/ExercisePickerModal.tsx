@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Info, Plus, Search, X } from "lucide-react";
 import { Exercise, ipc } from "../../lib/ipc";
@@ -16,6 +16,7 @@ export function ExercisePickerModal({
 }) {
   const [query, setQuery] = useState("");
   const [muscleFilter, setMuscleFilter] = useState("");
+  const [activeIndex, setActiveIndex] = useState(0);
   const [previewExercise, setPreviewExercise] = useState<Exercise | null>(null);
 
   const musclesQuery = useQuery({
@@ -32,9 +33,44 @@ export function ExercisePickerModal({
       }),
   });
 
+  const exercises = exercisesQuery.data ?? [];
+
+  useEffect(() => {
+    setActiveIndex(0);
+  }, [query, muscleFilter]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (previewExercise) return;
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onClose();
+      } else if (e.key === "ArrowDown") {
+        e.preventDefault();
+        setActiveIndex((i) => (exercises.length ? (i + 1) % exercises.length : 0));
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        setActiveIndex((i) =>
+          exercises.length ? (i - 1 + exercises.length) % exercises.length : 0,
+        );
+      } else if (e.key === "Enter" && exercises[activeIndex]) {
+        e.preventDefault();
+        onSelect(exercises[activeIndex]);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [exercises, activeIndex, previewExercise, onClose, onSelect]);
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs">
-      <div className="flex max-h-[82vh] w-full max-w-xl flex-col rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-[#131822]">
+    <div
+      onClick={onClose}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="flex max-h-[82vh] w-full max-w-xl flex-col rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-[#131822]"
+      >
         <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4 dark:border-slate-800">
           <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
             {title}
@@ -74,11 +110,18 @@ export function ExercisePickerModal({
         </div>
 
         <div className="flex-1 divide-y divide-slate-100 overflow-y-auto dark:divide-slate-800/70">
-          {(exercisesQuery.data ?? []).map((ex) => (
+          {exercises.map((ex, idx) => {
+            const isHighlighted = idx === activeIndex;
+            return (
             <div
               key={ex.id}
+              onMouseEnter={() => setActiveIndex(idx)}
               onClick={() => onSelect(ex)}
-              className="flex w-full cursor-pointer items-center justify-between gap-3 px-5 py-2.5 text-left transition hover:bg-slate-50 dark:hover:bg-slate-800/50"
+              className={`flex w-full cursor-pointer items-center justify-between gap-3 px-5 py-2.5 text-left transition ${
+                isHighlighted
+                  ? "bg-blue-600/10 dark:bg-blue-500/15"
+                  : "hover:bg-slate-50 dark:hover:bg-slate-800/50"
+              }`}
             >
               <div className="flex min-w-0 items-center gap-3">
                 <ExerciseThumb
@@ -117,7 +160,8 @@ export function ExercisePickerModal({
                 </span>
               </div>
             </div>
-          ))}
+            );
+          })}
         </div>
       </div>
 
