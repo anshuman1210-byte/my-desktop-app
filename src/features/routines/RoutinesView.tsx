@@ -3,8 +3,10 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowDown,
   ArrowUp,
+  Check,
   ClipboardList,
   Copy,
+  Download,
   Edit3,
   Folder,
   FolderPlus,
@@ -12,8 +14,10 @@ import {
   Play,
   Plus,
   Save,
+  Share2,
   Sparkles,
   Trash2,
+  Upload,
   X,
 } from "lucide-react";
 import {
@@ -28,11 +32,19 @@ import {
 import {
   displayDistanceNumber,
   displayWeightNumber,
+  downloadOrShareTextFile,
+  extractErrorMessage,
   formatDurationInput,
   parseDistanceToMeters,
   parseDurationInput,
   parseWeightToKg,
 } from "../../lib/units";
+import {
+  buildImportedRoutinePayload,
+  buildSharedRoutinePackage,
+  decodeRoutineShareInput,
+  encodeRoutineShareCode,
+} from "../../lib/routineShare";
 import {
   buildSaveRoutinePayload,
   PROGRAM_TEMPLATES,
@@ -66,6 +78,15 @@ export function RoutinesView({
   );
   const [showTemplates, setShowTemplates] = useState(false);
   const [installingProgramId, setInstallingProgramId] = useState<string | null>(null);
+  const [sharingRoutine, setSharingRoutine] = useState<{
+    detail: RoutineDetail;
+    code: string;
+    copied: boolean;
+  } | null>(null);
+  const [showImportModal, setShowImportModal] = useState(false);
+  const [importText, setImportText] = useState("");
+  const [importError, setImportError] = useState<string | null>(null);
+  const [importBusy, setImportBusy] = useState(false);
   const [newFolderName, setNewFolderName] = useState("");
   const [showFolderInput, setShowFolderInput] = useState(false);
   const [renamingFolder, setRenamingFolder] = useState<{
@@ -185,6 +206,42 @@ export function RoutinesView({
     }
   };
 
+  const openShareForId = async (routineId: string) => {
+    const detail = await ipc.getRoutine(routineId);
+    const code = encodeRoutineShareCode(detail);
+    setSharingRoutine({ detail, code, copied: false });
+  };
+
+  const handleImportRoutine = async () => {
+    setImportError(null);
+    setImportBusy(true);
+    try {
+      const pkg = decodeRoutineShareInput(importText);
+      const catalog = await ipc.searchExercises({});
+      const { payload, matchedCount, skippedNames } = buildImportedRoutinePayload(
+        pkg,
+        catalog,
+        selectedFolder === "all" ? null : selectedFolder,
+      );
+      if (matchedCount === 0) {
+        setImportError(
+          `None of the exercises (${skippedNames.join(", ")}) matched your local catalog.`,
+        );
+        return;
+      }
+      await ipc.saveRoutine(payload);
+      queryClient.invalidateQueries({ queryKey: ["routines"] });
+      queryClient.invalidateQueries({ queryKey: ["bootstrap"] });
+      useSyncStore.getState().scheduleSync(queryClient);
+      setImportText("");
+      setShowImportModal(false);
+    } catch (err) {
+      setImportError(extractErrorMessage(err, "Could not import routine"));
+    } finally {
+      setImportBusy(false);
+    }
+  };
+
   if (editingRoutine) {
     return (
       <RoutineEditor
@@ -226,6 +283,16 @@ export function RoutinesView({
           >
             <Sparkles className="h-4 w-4" />
             Program Templates
+          </button>
+          <button
+            onClick={() => {
+              setImportError(null);
+              setShowImportModal(true);
+            }}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+          >
+            <Upload className="h-4 w-4" />
+            Import
           </button>
           <button
             onClick={() => setShowFolderInput((v) => !v)}
@@ -403,6 +470,13 @@ export function RoutinesView({
                   </div>
                   <div className="flex items-center gap-1">
                     <button
+                      onClick={() => void openShareForId(routine.id)}
+                      className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-blue-500 dark:hover:bg-slate-800"
+                      title="Share routine code or JSON"
+                    >
+                      <Share2 className="h-4 w-4" />
+                    </button>
+                    <button
                       onClick={() => duplicateRoutineMut.mutate(routine.id)}
                       disabled={duplicateRoutineMut.isPending}
                       className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-blue-500 dark:hover:bg-slate-800"
@@ -486,6 +560,177 @@ export function RoutinesView({
               </button>
             </div>
           ))}
+        </div>
+      )}
+
+      {sharingRoutine && (
+        <div
+          onClick={() => setSharingRoutine(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl dark:border-slate-800 dark:bg-[#131822]"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Share2 className="h-4 w-4 text-blue-500" />
+                <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                  Share "{sharingRoutine.detail.name}"
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSharingRoutine(null)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <p className="mt-1 text-xs text-slate-500">
+              Send this share code to a friend or paste it into another IronLog profile via{" "}
+              <strong>Routines → Import</strong>.
+            </p>
+            <textarea
+              readOnly
+              rows={4}
+              value={sharingRoutine.code}
+              onFocus={(e) => e.currentTarget.select()}
+              className="mt-3 w-full rounded-xl border border-slate-200 bg-slate-50 p-3 font-mono text-[11px] text-slate-700 focus:outline-none dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-300"
+            />
+            <div className="mt-4 flex flex-wrap items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={async () => {
+                  const pkg = buildSharedRoutinePackage(sharingRoutine.detail);
+                  const slug = sharingRoutine.detail.name
+                    .toLowerCase()
+                    .replace(/[^a-z0-9]+/g, "-")
+                    .replace(/(^-|-$)/g, "");
+                  await downloadOrShareTextFile(
+                    JSON.stringify(pkg, null, 2),
+                    `${slug || "routine"}.ironlog-routine.json`,
+                    "application/json",
+                  );
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+              >
+                <Download className="h-3.5 w-3.5" />
+                Share / Export .json
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(sharingRoutine.code);
+                    setSharingRoutine((prev) => (prev ? { ...prev, copied: true } : null));
+                    window.setTimeout(() => {
+                      setSharingRoutine((prev) => (prev ? { ...prev, copied: false } : null));
+                    }, 1800);
+                  } catch {
+                    // user can copy directly from textarea
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-500"
+              >
+                {sharingRoutine.copied ? (
+                  <>
+                    <Check className="h-3.5 w-3.5" />
+                    Copied!
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3.5 w-3.5" />
+                    Copy Share Code
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showImportModal && (
+        <div
+          onClick={() => !importBusy && setShowImportModal(false)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl dark:border-slate-800 dark:bg-[#131822]"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Upload className="h-4 w-4 text-blue-500" />
+                <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                  Import Shared Routine
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowImportModal(false)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <p className="mt-1 text-xs text-slate-500">
+              Paste an <code className="font-mono">IRONLOG-R1:...</code> share code or load an
+              exported <code className="font-mono">.json</code> routine file.
+            </p>
+
+            <div className="mt-3">
+              <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-600 hover:border-blue-500/50 hover:text-blue-500 dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-300">
+                <Upload className="h-3.5 w-3.5" />
+                Load .json File
+                <input
+                  type="file"
+                  accept=".json,application/json"
+                  className="hidden"
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    if (!file) return;
+                    const text = await file.text();
+                    setImportText(text);
+                    setImportError(null);
+                  }}
+                />
+              </label>
+            </div>
+
+            <textarea
+              rows={5}
+              value={importText}
+              onChange={(e) => {
+                setImportText(e.target.value);
+                setImportError(null);
+              }}
+              placeholder="Paste IRONLOG-R1:... share code or JSON here"
+              className="mt-2.5 w-full rounded-xl border border-slate-200 bg-slate-50 p-3 font-mono text-[11px] text-slate-800 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-200"
+            />
+
+            {importError && (
+              <p className="mt-2 text-xs font-medium text-rose-500">{importError}</p>
+            )}
+
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowImportModal(false)}
+                className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-medium text-slate-600 dark:border-slate-700 dark:text-slate-300"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={!importText.trim() || importBusy}
+                onClick={() => void handleImportRoutine()}
+                className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-500 disabled:opacity-50"
+              >
+                {importBusy ? "Importing..." : "Import Routine"}
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
