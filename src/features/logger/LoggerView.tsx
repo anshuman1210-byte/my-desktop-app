@@ -6,11 +6,13 @@ import {
   ArrowUp,
   BookmarkPlus,
   Calculator,
+  CalendarDays,
   Check,
   Clock,
   Flame,
   Info,
   Link2,
+  List,
   Play,
   Plus,
   RotateCcw,
@@ -59,6 +61,7 @@ import {
   ExerciseThumb,
 } from "../../components/ui/ExerciseFormModal";
 import { PlateCalcModal } from "../../components/ui/PlateCalcModal";
+import { WorkoutCalendar } from "./WorkoutCalendar";
 
 const SET_TYPE_CYCLE: SetType[] = ["normal", "warmup", "dropset", "failure"];
 
@@ -99,6 +102,7 @@ export function LoggerView() {
   const [historySearch, setHistorySearch] = useState("");
   const [historyPrsOnly, setHistoryPrsOnly] = useState(false);
   const [historyLimit, setHistoryLimit] = useState(20);
+  const [historyViewMode, setHistoryViewMode] = useState<"list" | "calendar">("list");
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [formPreview, setFormPreview] = useState<ExerciseFormTarget | null>(null);
   const [finishSummary, setFinishSummary] = useState<WorkoutFinishSummary | null>(null);
@@ -447,38 +451,75 @@ export function LoggerView() {
               {historyQuery.data ? ` (${historyQuery.data.totalCount})` : ""}
             </h2>
             <div className="flex flex-wrap items-center gap-2">
-              <div className="relative">
-                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
-                <input
-                  type="text"
-                  value={historySearch}
-                  onChange={(e) => {
-                    setHistorySearch(e.target.value);
-                    setHistoryLimit(20);
-                  }}
-                  placeholder="Search title, notes, or exercise..."
-                  className="w-56 rounded-lg border border-slate-200 bg-white py-1.5 pl-8 pr-2.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none dark:border-slate-800 dark:bg-[#131822] dark:text-slate-100"
-                />
+              <div className="flex rounded-lg border border-slate-200 bg-white p-0.5 dark:border-slate-800 dark:bg-[#131822]">
+                <button
+                  type="button"
+                  onClick={() => setHistoryViewMode("list")}
+                  className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition ${
+                    historyViewMode === "list"
+                      ? "bg-blue-600 text-white"
+                      : "text-slate-500 hover:text-slate-800 dark:text-slate-400"
+                  }`}
+                >
+                  <List className="h-3.5 w-3.5" />
+                  List
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setHistoryViewMode("calendar")}
+                  className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition ${
+                    historyViewMode === "calendar"
+                      ? "bg-blue-600 text-white"
+                      : "text-slate-500 hover:text-slate-800 dark:text-slate-400"
+                  }`}
+                >
+                  <CalendarDays className="h-3.5 w-3.5" />
+                  Calendar
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setHistoryPrsOnly((v) => !v);
-                  setHistoryLimit(20);
-                }}
-                className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
-                  historyPrsOnly
-                    ? "border-amber-500/50 bg-amber-500/15 text-amber-500"
-                    : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-800 dark:bg-[#131822] dark:text-slate-300"
-                }`}
-              >
-                <Trophy className="h-3.5 w-3.5" />
-                PRs Only
-              </button>
+              {historyViewMode === "list" && (
+                <>
+                  <div className="relative">
+                    <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                    <input
+                      type="text"
+                      value={historySearch}
+                      onChange={(e) => {
+                        setHistorySearch(e.target.value);
+                        setHistoryLimit(20);
+                      }}
+                      placeholder="Search title, notes, or exercise..."
+                      className="w-56 rounded-lg border border-slate-200 bg-white py-1.5 pl-8 pr-2.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none dark:border-slate-800 dark:bg-[#131822] dark:text-slate-100"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setHistoryPrsOnly((v) => !v);
+                      setHistoryLimit(20);
+                    }}
+                    className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+                      historyPrsOnly
+                        ? "border-amber-500/50 bg-amber-500/15 text-amber-500"
+                        : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-800 dark:bg-[#131822] dark:text-slate-300"
+                    }`}
+                  >
+                    <Trophy className="h-3.5 w-3.5" />
+                    PRs Only
+                  </button>
+                </>
+              )}
             </div>
           </div>
 
-          {(historyQuery.data?.items ?? []).length === 0 ? (
+          {historyViewMode === "calendar" ? (
+            <WorkoutCalendar
+              unit={unit}
+              onInspectWorkout={(id) => setInspectingWorkoutId(id)}
+              onRepeatWorkout={(id) => repeatMut.mutate(id)}
+              repeatPending={repeatMut.isPending}
+            />
+          ) : (historyQuery.data?.items ?? []).length === 0 ? (
             <div className="rounded-xl border border-dashed border-slate-300 p-10 text-center text-sm text-slate-500 dark:border-slate-800">
               {historySearch || historyPrsOnly
                 ? "No workouts match your current search or filter."
