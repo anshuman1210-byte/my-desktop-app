@@ -40,9 +40,19 @@ const EXERCISE_TYPE_OPTIONS: ExerciseType[] = [
   "distance_duration",
 ];
 
+const SPLIT_CATEGORIES: { value: string; label: string }[] = [
+  { value: "", label: "All" },
+  { value: "upper_push", label: "Push" },
+  { value: "upper_pull", label: "Pull" },
+  { value: "legs", label: "Legs" },
+  { value: "core", label: "Core" },
+  { value: "cardio", label: "Cardio" },
+];
+
 export function ExercisesView() {
   const queryClient = useQueryClient();
   const [query, setQuery] = useState("");
+  const [regionFilter, setRegionFilter] = useState("");
   const [muscleFilter, setMuscleFilter] = useState("");
   const [equipmentFilter, setEquipmentFilter] = useState("");
   const [showCreateModal, setShowCreateModal] = useState(false);
@@ -83,6 +93,39 @@ export function ExercisesView() {
     return map;
   }, [musclesQuery.data]);
 
+  const muscleRegionMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const m of musclesQuery.data ?? []) {
+      map.set(m.id, m.region);
+    }
+    return map;
+  }, [musclesQuery.data]);
+
+  const availableMuscles = useMemo(() => {
+    const all = musclesQuery.data ?? [];
+    if (!regionFilter) return all;
+    return all.filter((m) => m.region === regionFilter);
+  }, [musclesQuery.data, regionFilter]);
+
+  const filteredExercises = useMemo(() => {
+    const list = exercisesQuery.data ?? [];
+    if (!regionFilter) return list;
+    return list.filter((ex) =>
+      ex.primaryMuscles.some((mgId) => muscleRegionMap.get(mgId) === regionFilter),
+    );
+  }, [exercisesQuery.data, regionFilter, muscleRegionMap]);
+
+  const handleSelectRegion = (nextRegion: string) => {
+    setRegionFilter(nextRegion);
+    if (
+      nextRegion &&
+      muscleFilter &&
+      muscleRegionMap.get(muscleFilter) !== nextRegion
+    ) {
+      setMuscleFilter("");
+    }
+  };
+
   return (
     <div className="flex h-full flex-col gap-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -92,7 +135,7 @@ export function ExercisesView() {
           </h1>
           <p className="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
             {exercisesQuery.data
-              ? `${exercisesQuery.data.length} exercises stored locally in SQLite`
+              ? `${filteredExercises.length} exercise${filteredExercises.length === 1 ? "" : "s"} shown`
               : "Loading exercises..."}
           </p>
         </div>
@@ -104,6 +147,27 @@ export function ExercisesView() {
           <Plus className="h-4 w-4" />
           New Custom Exercise
         </button>
+      </div>
+
+      {/* Push / Pull / Legs Category Pills */}
+      <div className="flex flex-wrap items-center gap-1.5">
+        {SPLIT_CATEGORIES.map((cat) => {
+          const active = regionFilter === cat.value;
+          return (
+            <button
+              key={cat.label}
+              type="button"
+              onClick={() => handleSelectRegion(cat.value)}
+              className={`rounded-full px-3 py-1 text-xs font-semibold transition ${
+                active
+                  ? "bg-blue-600 text-white shadow-xs"
+                  : "border border-slate-200 bg-white text-slate-600 hover:border-blue-500/40 hover:text-slate-900 dark:border-slate-800 dark:bg-[#131822] dark:text-slate-300 dark:hover:text-white"
+              }`}
+            >
+              {cat.label}
+            </button>
+          );
+        })}
       </div>
 
       {/* Filter Bar */}
@@ -124,8 +188,10 @@ export function ExercisesView() {
           onChange={(e) => setMuscleFilter(e.target.value)}
           className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-500 focus:outline-none md:col-span-3 dark:border-slate-800 dark:bg-[#131822] dark:text-slate-100"
         >
-          <option value="">All Muscle Groups</option>
-          {(musclesQuery.data ?? []).map((m) => (
+          <option value="">
+            {regionFilter ? "All Muscles in Category" : "All Muscle Groups"}
+          </option>
+          {availableMuscles.map((m) => (
             <option key={m.id} value={m.id}>
               {m.name}
             </option>
@@ -156,7 +222,7 @@ export function ExercisesView() {
           <div className="p-8 text-center text-sm text-rose-400">
             Failed to query SQLite exercise catalog.
           </div>
-        ) : (exercisesQuery.data ?? []).length === 0 ? (
+        ) : filteredExercises.length === 0 ? (
           <div className="flex flex-col items-center justify-center gap-2 p-12 text-center">
             <Dumbbell className="h-8 w-8 text-slate-500" />
             <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
@@ -168,7 +234,7 @@ export function ExercisesView() {
           </div>
         ) : (
           <ul className="divide-y divide-slate-100 dark:divide-slate-800/70">
-            {(exercisesQuery.data ?? []).map((ex) => (
+            {filteredExercises.map((ex) => (
               <li
                 key={ex.id}
                 onClick={() => setSelectedExercise(ex)}
