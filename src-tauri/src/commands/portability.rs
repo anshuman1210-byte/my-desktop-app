@@ -617,11 +617,51 @@ pub fn export_full_json(
     })
 }
 
+const MAX_IMPORT_BYTES: usize = 25 * 1024 * 1024; // 25 MB
+
+fn sanitize_weight_kg(val: Option<f64>) -> Option<f64> {
+    val.filter(|w| w.is_finite() && *w >= 0.0 && *w <= 2000.0)
+        .map(round2)
+}
+
+fn sanitize_reps(val: Option<i64>) -> Option<i64> {
+    val.filter(|r| *r >= 0 && *r <= 5000)
+}
+
+fn sanitize_duration_s(val: Option<i64>) -> Option<i64> {
+    val.filter(|d| *d >= 0 && *d <= 86_400)
+}
+
+fn sanitize_distance_m(val: Option<f64>) -> Option<f64> {
+    val.filter(|d| d.is_finite() && *d >= 0.0 && *d <= 500_000.0)
+        .map(round2)
+}
+
+fn sanitize_rpe(val: Option<f64>) -> Option<f64> {
+    val.filter(|r| r.is_finite() && *r >= 5.0 && *r <= 10.0)
+        .map(round2)
+}
+
+fn sanitize_text(val: &str, max_chars: usize) -> String {
+    val.trim().chars().take(max_chars).collect()
+}
+
+/// Escapes CSV text fields per RFC 4180 and neutralizes spreadsheet formula injection
+/// (values starting with `=`, `+`, `-`, `@`, `\t`, or `\r`).
 fn csv_escape(value: &str) -> String {
-    if value.contains(',') || value.contains('"') || value.contains('\n') || value.contains('\r') {
-        format!("\"{}\"", value.replace('"', "\"\""))
+    let trimmed_start = value.trim_start_matches(' ');
+    let neutralized = match trimmed_start.chars().next() {
+        Some('=' | '+' | '-' | '@' | '\t' | '\r') => format!("'{value}"),
+        _ => value.to_string(),
+    };
+    if neutralized.contains(',')
+        || neutralized.contains('"')
+        || neutralized.contains('\n')
+        || neutralized.contains('\r')
+    {
+        format!("\"{}\"", neutralized.replace('"', "\"\""))
     } else {
-        value.to_string()
+        neutralized
     }
 }
 
@@ -758,6 +798,11 @@ fn import_full_json_into_conn(
     conn: &mut Connection,
     json_content: &str,
 ) -> AppResult<ImportSummaryDto> {
+    if json_content.len() > MAX_IMPORT_BYTES {
+        return Err(AppError::Validation(
+            "JSON backup exceeds maximum allowed size (25 MB)".to_string(),
+        ));
+    }
     let archive: FullJsonArchive = serde_json::from_str(json_content)?;
     if let Some(ref declared) = archive.checksum_sha256 {
         let computed = compute_archive_checksum(&archive)?;
@@ -1011,6 +1056,11 @@ fn import_csv_into_conn(
     e1rm_formula: &str,
     weight_unit_override: Option<&str>,
 ) -> AppResult<ImportSummaryDto> {
+    if csv_content.len() > MAX_IMPORT_BYTES {
+        return Err(AppError::Validation(
+            "CSV file exceeds maximum allowed size (25 MB)".to_string(),
+        ));
+    }
     let rows = parse_csv(csv_content);
     if rows.len() < 2 {
         return Err(AppError::Validation(
@@ -1145,6 +1195,23 @@ fn import_csv_into_conn(
                 let rpe = get_col(row, &["rpe"]).and_then(|v| v.parse::<f64>().ok());
                 (title, raw_date, None, raw_end, ex_name, set_type, weight, reps, set_dur, set_dist, rpe)
             };
+
+        let title = sanitize_text(&title, 200);
+        let title = if title.is_empty() {
+            "Imported Workout".to_string()
+        } else {
+            title
+        };
+        let ex_name = sanitize_text(&ex_name, 160);
+        if ex_name.is_empty() {
+            continue;
+        }
+        let weight_kg = sanitize_weight_kg(weight_kg);
+        let reps = sanitize_reps(reps);
+        let set_dur = sanitize_duration_s(set_dur);
+        let set_dist = sanitize_distance_m(set_dist);
+        let rpe = sanitize_rpe(rpe);
+        let workout_dur = sanitize_duration_s(workout_dur);
 
         let start_iso = normalize_csv_timestamp(&raw_date);
         let end_iso = raw_end.as_deref().map(normalize_csv_timestamp);
@@ -1612,6 +1679,44 @@ Push Day,\"10 Dec 2026, 09:00\",\"10 Dec 2026, 10:00\",,Bench Press (Barbell),,,
             .expect("repair");
         assert_eq!(report_after.repaired_workouts, 1);
         assert_eq!(report_after.mismatched_workout_totals, 0);
+    }
+
+    #[test]
+    fn neutralizes_csv_formula_injection_and_sanitizes_impossible_csv_values() {
+        assert_eq!(csv_escape("=SUM(A1:A10)"), "'=SUM(A1:A10)");
+        assert_eq!(csv_escape("+cmd|' /C calc'!A0"), "'+cmd|' /C calc'!A0");
+        assert_eq!(csv_escape("@import"), "'@import");
+        assert_eq!(csv_escape("-2+3"), "'-2+3");
+        assert_eq!(csv_escape("Push, Heavy"), "\"Push, Heavy\"");
+
+        let db = Database::open_in_memory().expect("db init");
+        let csv_in = "\
+title,start_time,end_time,description,exercise_title,superset_id,exercise_notes,set_index,set_type,weight_kg,reps,distance_km,duration_seconds,rpe
+=EVIL(),\"10 Dec 2026, 09:00\",\"10 Dec 2026, 10:00\",,Bench Press (Barbell),,,0,normal,-50,99999,,,15
+";
+        let summary = db
+            .with_conn(|conn| import_csv_into_conn(conn, "hevy", csv_in, "epley", None))
+            .expect("import should sanitize out-of-range fields cleanly");
+        assert_eq!(summary.workouts_imported, 1);
+
+        let (w, reps, rpe): (Option<f64>, Option<i64>, Option<f64>) = db
+            .with_conn(|conn| {
+                conn.query_row(
+                    "SELECT weight_kg, reps, rpe FROM workout_sets LIMIT 1",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .map_err(Into::into)
+            })
+            .expect("query");
+        assert_eq!(w, None);
+        assert_eq!(reps, None);
+        assert_eq!(rpe, None);
+
+        let (exported, _, _) = db
+            .with_conn(|conn| build_workouts_csv(conn))
+            .expect("export");
+        assert!(exported.contains(",'=EVIL(),"));
     }
 }
 
