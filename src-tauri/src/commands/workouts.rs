@@ -100,6 +100,15 @@ pub struct WorkoutFinishSummaryDto {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct WorkoutHistoryBestSetDto {
+    pub exercise_name: String,
+    pub set_count: i64,
+    pub best_weight_kg: Option<f64>,
+    pub best_reps: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct WorkoutHistoryItemDto {
     pub id: String,
     pub title: String,
@@ -111,6 +120,7 @@ pub struct WorkoutHistoryItemDto {
     pub total_reps: i64,
     pub pr_count: i64,
     pub exercises: Vec<String>,
+    pub best_sets: Vec<WorkoutHistoryBestSetDto>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1527,6 +1537,7 @@ pub fn workout_list(
                 total_reps: r.get(7)?,
                 pr_count: r.get(8)?,
                 exercises: Vec::new(),
+                best_sets: Vec::new(),
             })
         })?;
 
@@ -1539,7 +1550,15 @@ pub fn workout_list(
             let placeholders = vec!["?"; items.len()].join(", ");
             let sql = format!(
                 "SELECT we.workout_id, e.name,
-                        (SELECT COUNT(*) FROM workout_sets ws WHERE ws.workout_exercise_id = we.id AND ws.is_completed = 1)
+                        (SELECT COUNT(*) FROM workout_sets ws WHERE ws.workout_exercise_id = we.id AND ws.is_completed = 1),
+                        (SELECT ws.weight_kg FROM workout_sets ws
+                         WHERE ws.workout_exercise_id = we.id AND ws.is_completed = 1 AND ws.set_type != 'warmup'
+                         ORDER BY COALESCE(ws.e1rm_kg, 0) DESC, COALESCE(ws.weight_kg, 0) DESC, COALESCE(ws.reps, 0) DESC
+                         LIMIT 1),
+                        (SELECT ws.reps FROM workout_sets ws
+                         WHERE ws.workout_exercise_id = we.id AND ws.is_completed = 1 AND ws.set_type != 'warmup'
+                         ORDER BY COALESCE(ws.e1rm_kg, 0) DESC, COALESCE(ws.weight_kg, 0) DESC, COALESCE(ws.reps, 0) DESC
+                         LIMIT 1)
                  FROM workout_exercises we
                  JOIN exercises e ON e.id = we.exercise_id
                  WHERE we.workout_id IN ({placeholders})
@@ -1548,19 +1567,38 @@ pub fn workout_list(
             let mut ex_stmt = conn.prepare(&sql)?;
             let ids_iter = items.iter().map(|i| i.id.as_str());
             let mut ex_by_workout: HashMap<String, Vec<String>> = HashMap::new();
+            let mut best_by_workout: HashMap<String, Vec<WorkoutHistoryBestSetDto>> =
+                HashMap::new();
             let ex_rows = ex_stmt.query_map(rusqlite::params_from_iter(ids_iter), |r| {
                 let wk_id: String = r.get(0)?;
                 let name: String = r.get(1)?;
                 let cnt: i64 = r.get(2)?;
-                Ok((wk_id, format!("{cnt}× {name}")))
+                let best_w: Option<f64> = r.get(3)?;
+                let best_r: Option<i64> = r.get(4)?;
+                Ok((wk_id, name, cnt, best_w, best_r))
             })?;
             for ex in ex_rows {
-                let (wk_id, label) = ex?;
-                ex_by_workout.entry(wk_id).or_default().push(label);
+                let (wk_id, name, cnt, best_weight_kg, best_reps) = ex?;
+                ex_by_workout
+                    .entry(wk_id.clone())
+                    .or_default()
+                    .push(format!("{cnt}× {name}"));
+                best_by_workout
+                    .entry(wk_id)
+                    .or_default()
+                    .push(WorkoutHistoryBestSetDto {
+                        exercise_name: name,
+                        set_count: cnt,
+                        best_weight_kg,
+                        best_reps,
+                    });
             }
             for item in &mut items {
                 if let Some(list) = ex_by_workout.remove(&item.id) {
                     item.exercises = list;
+                }
+                if let Some(bests) = best_by_workout.remove(&item.id) {
+                    item.best_sets = bests;
                 }
             }
         }

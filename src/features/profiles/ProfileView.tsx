@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  Award,
   Check,
+  Flame,
   Plus,
   Save,
   Trash2,
@@ -60,6 +62,11 @@ export function ProfileView() {
   const statsQuery = useQuery({
     queryKey: ["profileStats"],
     queryFn: ipc.getProfileStats,
+  });
+
+  const overviewQuery = useQuery({
+    queryKey: ["analyticsOverview", null],
+    queryFn: () => ipc.getAnalyticsOverview(null),
   });
 
   const registry = profilesQuery.data;
@@ -198,6 +205,185 @@ export function ProfileView() {
           />
           <StatTile label="Routines" value={String(stats?.totalRoutines ?? 0)} />
         </div>
+      </section>
+
+      {/* Milestones & Achievement Badges */}
+      <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800/80 dark:bg-[#131822]">
+        {(() => {
+          const totalWorkouts = stats?.totalWorkouts ?? 0;
+          const totalVolumeKg = stats?.totalVolumeKg ?? 0;
+          const totalPrs = stats?.totalPrs ?? 0;
+          const streakWeeks = overviewQuery.data?.currentStreakWeeks ?? 0;
+
+          const milestones = [
+            {
+              id: "wk-1",
+              title: "First Session",
+              subtitle: "Complete 1 workout",
+              current: totalWorkouts,
+              target: 1,
+              icon: "🔥",
+            },
+            {
+              id: "wk-10",
+              title: "Habit Builder",
+              subtitle: "Complete 10 workouts",
+              current: totalWorkouts,
+              target: 10,
+              icon: "💪",
+            },
+            {
+              id: "wk-25",
+              title: "Quarter Century",
+              subtitle: "Complete 25 workouts",
+              current: totalWorkouts,
+              target: 25,
+              icon: "🏋️",
+            },
+            {
+              id: "wk-50",
+              title: "Iron Regular",
+              subtitle: "Complete 50 workouts",
+              current: totalWorkouts,
+              target: 50,
+              icon: "⚡",
+            },
+            {
+              id: "wk-100",
+              title: "Centurion",
+              subtitle: "Complete 100 workouts",
+              current: totalWorkouts,
+              target: 100,
+              icon: "👑",
+            },
+            {
+              id: "vol-10k",
+              title: "10K Club",
+              subtitle: "Lift 10,000 kg lifetime",
+              current: totalVolumeKg,
+              target: 10_000,
+              icon: "🐘",
+            },
+            {
+              id: "vol-100k",
+              title: "100K Tonnage",
+              subtitle: "Lift 100,000 kg lifetime",
+              current: totalVolumeKg,
+              target: 100_000,
+              icon: "🚀",
+            },
+            {
+              id: "vol-1m",
+              title: "Million-Kilo Titan",
+              subtitle: "Lift 1,000,000 kg lifetime",
+              current: totalVolumeKg,
+              target: 1_000_000,
+              icon: "🏆",
+            },
+            {
+              id: "pr-5",
+              title: "PR Hunter",
+              subtitle: "Set 5 personal records",
+              current: totalPrs,
+              target: 5,
+              icon: "🥇",
+            },
+            {
+              id: "pr-25",
+              title: "Record Breaker",
+              subtitle: "Set 25 personal records",
+              current: totalPrs,
+              target: 25,
+              icon: "🌟",
+            },
+            {
+              id: "str-4",
+              title: "4-Week Streak",
+              subtitle: "Train 4 consecutive weeks",
+              current: streakWeeks,
+              target: 4,
+              icon: "📅",
+            },
+            {
+              id: "str-12",
+              title: "12-Week Unstoppable",
+              subtitle: "Train 12 consecutive weeks",
+              current: streakWeeks,
+              target: 12,
+              icon: "💎",
+            },
+          ];
+
+          const unlockedCount = milestones.filter((m) => m.current >= m.target).length;
+
+          return (
+            <>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Award className="h-4 w-4 text-amber-500" />
+                  <h2 className="text-sm font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    Milestones &amp; Achievements
+                  </h2>
+                </div>
+                <div className="flex items-center gap-2 text-xs">
+                  {streakWeeks > 0 && (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2.5 py-0.5 font-semibold text-amber-500">
+                      <Flame className="h-3 w-3" />
+                      {streakWeeks}w streak
+                    </span>
+                  )}
+                  <span className="rounded-full bg-blue-500/10 px-2.5 py-0.5 font-semibold text-blue-500">
+                    {unlockedCount} / {milestones.length} unlocked
+                  </span>
+                </div>
+              </div>
+
+              <div className="mt-4 grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-4">
+                {milestones.map((m) => {
+                  const unlocked = m.current >= m.target;
+                  const pct = Math.min(100, Math.round((m.current / m.target) * 100));
+                  return (
+                    <div
+                      key={m.id}
+                      className={`rounded-xl border p-3 transition ${
+                        unlocked
+                          ? "border-amber-500/40 bg-amber-500/5"
+                          : "border-slate-200/80 bg-slate-50/70 opacity-75 dark:border-slate-800 dark:bg-[#0B0E14]"
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <span className={`text-lg ${unlocked ? "" : "grayscale"}`}>
+                          {m.icon}
+                        </span>
+                        {unlocked ? (
+                          <span className="rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-[9px] font-bold uppercase text-emerald-500">
+                            Earned
+                          </span>
+                        ) : (
+                          <span className="font-mono text-[10px] text-slate-400">
+                            {pct}%
+                          </span>
+                        )}
+                      </div>
+                      <div className="mt-1.5 text-xs font-semibold text-slate-900 dark:text-slate-100">
+                        {m.title}
+                      </div>
+                      <div className="mt-0.5 text-[10px] text-slate-500">{m.subtitle}</div>
+                      {!unlocked && (
+                        <div className="mt-2 h-1 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
+                          <div
+                            className="h-full rounded-full bg-blue-500"
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </>
+          );
+        })()}
       </section>
 
       {/* Edit Active Profile */}

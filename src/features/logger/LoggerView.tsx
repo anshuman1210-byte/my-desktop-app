@@ -47,6 +47,7 @@ import {
   formatDistance,
   formatDuration,
   formatDurationInput,
+  formatTonnageComparison,
   formatVolume,
   formatWeight,
   generateWarmupRamp,
@@ -694,18 +695,70 @@ export function LoggerView() {
                     </div>
                   </div>
 
-                  {item.exercises.length > 0 && (
-                    <div className="mt-3 flex flex-wrap gap-1.5">
-                      {item.exercises.map((ex, i) => (
-                        <span
-                          key={i}
-                          className="rounded-md bg-slate-100 px-2 py-0.5 text-xs text-slate-600 dark:bg-slate-800 dark:text-slate-300"
-                        >
-                          {ex}
-                        </span>
-                      ))}
-                    </div>
-                  )}
+                  {(() => {
+                    const tonnageNote = formatTonnageComparison(item.totalVolumeKg);
+                    const bestRows = item.bestSets ?? [];
+                    return (
+                      <>
+                        {tonnageNote && (
+                          <div className="mt-2.5 inline-flex items-center gap-1.5 rounded-full bg-blue-500/10 px-2.5 py-0.5 text-[11px] font-medium text-blue-600 dark:text-blue-400">
+                            <span>🏋️</span>
+                            <span>{tonnageNote}</span>
+                          </div>
+                        )}
+
+                        {bestRows.length > 0 ? (
+                          <div className="mt-3 rounded-lg border border-slate-100 bg-slate-50/70 px-3 py-2 dark:border-slate-800/80 dark:bg-[#0B0E14]">
+                            <div className="mb-1 flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                              <span>Exercise</span>
+                              <span>Best Set</span>
+                            </div>
+                            <div className="divide-y divide-slate-100 dark:divide-slate-800/60">
+                              {bestRows.slice(0, 4).map((b, i) => (
+                                <div
+                                  key={`${item.id}-b-${i}`}
+                                  className="flex items-center justify-between gap-2 py-1 text-xs"
+                                >
+                                  <span className="truncate text-slate-700 dark:text-slate-200">
+                                    <span className="mr-1.5 font-mono text-[11px] font-semibold text-slate-400">
+                                      {b.setCount}×
+                                    </span>
+                                    {b.exerciseName}
+                                  </span>
+                                  <span className="shrink-0 font-mono text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                                    {b.bestWeightKg != null && b.bestReps != null
+                                      ? `${formatWeight(b.bestWeightKg, unit)} × ${b.bestReps}`
+                                      : b.bestReps != null
+                                        ? `${b.bestReps} reps`
+                                        : "—"}
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                            {bestRows.length > 4 && (
+                              <div className="mt-1 text-[10px] font-medium text-slate-400">
+                                +{bestRows.length - 4} more exercise
+                                {bestRows.length - 4 === 1 ? "" : "s"}
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          item.exercises.length > 0 && (
+                            <div className="mt-3 flex flex-wrap gap-1.5">
+                              {item.exercises.map((ex, i) => (
+                                <span
+                                  key={i}
+                                  className="rounded-md bg-slate-100 px-2 py-0.5 text-xs text-slate-600 dark:bg-slate-800 dark:text-slate-300"
+                                >
+                                  {ex}
+                                </span>
+                              ))}
+                            </div>
+                          )
+                        )}
+                      </>
+                    );
+                  })()}
                 </div>
               ))}
 
@@ -2430,6 +2483,14 @@ function FinishCelebration({
       <h2 className="mt-4 text-xl font-bold text-slate-900 dark:text-slate-100">
         {workout.title} Complete!
       </h2>
+      {(() => {
+        const cmp = formatTonnageComparison(workout.totalVolumeKg);
+        return cmp ? (
+          <p className="mt-1.5 inline-flex items-center gap-1 rounded-full bg-blue-500/10 px-3 py-0.5 text-xs font-medium text-blue-500">
+            🏋️ {cmp}
+          </p>
+        ) : null;
+      })()}
 
       <div className="mt-5 grid grid-cols-3 gap-3">
         <div className="rounded-xl bg-slate-50 p-3 dark:bg-[#0B0E14]">

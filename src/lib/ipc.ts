@@ -277,6 +277,13 @@ export interface WorkoutFinishSummary {
   achievedPrs: AchievedPr[];
 }
 
+export interface WorkoutHistoryBestSet {
+  exerciseName: string;
+  setCount: number;
+  bestWeightKg: number | null;
+  bestReps: number | null;
+}
+
 export interface WorkoutHistoryItem {
   id: string;
   title: string;
@@ -288,6 +295,7 @@ export interface WorkoutHistoryItem {
   totalReps: number;
   prCount: number;
   exercises: string[];
+  bestSets?: WorkoutHistoryBestSet[];
 }
 
 export interface WorkoutHistoryPage {

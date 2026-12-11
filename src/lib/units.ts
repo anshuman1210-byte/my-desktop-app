@@ -263,3 +263,28 @@ export async function downloadOrShareTextFile(
   URL.revokeObjectURL(url);
   return "downloaded";
 }
+
+const TONNAGE_COMPARISONS: { kg: number; singular: string; plural: string }[] = [
+  { kg: 45000, singular: "Boeing 737", plural: "Boeing 737s" },
+  { kg: 18000, singular: "Greyhound Bus", plural: "Greyhound Buses" },
+  { kg: 12000, singular: "School Bus", plural: "School Buses" },
+  { kg: 6000, singular: "African Elephant", plural: "African Elephants" },
+  { kg: 2300, singular: "White Rhino", plural: "White Rhinos" },
+  { kg: 1800, singular: "Tesla Model 3", plural: "Tesla Model 3s" },
+  { kg: 450, singular: "Grand Piano", plural: "Grand Pianos" },
+  { kg: 120, singular: "Giant Panda", plural: "Giant Pandas" },
+];
+
+export function formatTonnageComparison(volumeKg: number): string | null {
+  if (!Number.isFinite(volumeKg) || volumeKg < 150) return null;
+  for (const ref of TONNAGE_COMPARISONS) {
+    if (volumeKg >= ref.kg) {
+      const ratio = volumeKg / ref.kg;
+      if (ratio >= 1.8) {
+        return `≈ ${ratio.toFixed(1)}× ${ref.plural}`;
+      }
+      return `Heavier than a ${ref.singular}`;
+    }
+  }
+  return null;
+}
