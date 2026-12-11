@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -22,6 +23,14 @@ pub struct AnalyticsSettings {
     pub week_starts_on: String,       // "monday" | "sunday"
 }
 
+fn default_previous_set_mode() -> String {
+    "overall".to_string()
+}
+
+fn default_timer_sound_preset() -> String {
+    "beep".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LoggerSettings {
@@ -31,6 +40,10 @@ pub struct LoggerSettings {
     pub timer_desktop_notification: bool,
     pub show_rpe_column: bool,
     pub keep_screen_awake: bool,
+    #[serde(default = "default_previous_set_mode")]
+    pub previous_set_mode: String, // "overall" | "routine"
+    #[serde(default = "default_timer_sound_preset")]
+    pub timer_sound_preset: String, // "beep" | "bell" | "chime" | "pulse"
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -60,6 +73,12 @@ pub struct AppSettings {
     pub logger: LoggerSettings,
     pub plate_calculator: PlateCalculatorSettings,
     pub backup: BackupSettings,
+    #[serde(default)]
+    pub weekly_schedule: HashMap<String, Vec<String>>,
+    #[serde(default)]
+    pub pinned_exercise_notes: HashMap<String, String>,
+    #[serde(default)]
+    pub workout_tags: HashMap<String, Vec<String>>,
 }
 
 impl Default for AppSettings {
@@ -84,6 +103,8 @@ impl Default for AppSettings {
                 timer_desktop_notification: true,
                 show_rpe_column: true,
                 keep_screen_awake: false,
+                previous_set_mode: default_previous_set_mode(),
+                timer_sound_preset: default_timer_sound_preset(),
             },
             plate_calculator: PlateCalculatorSettings {
                 bar_weight_kg: 20.0,
@@ -96,6 +117,9 @@ impl Default for AppSettings {
                 retention_count: 14,
                 custom_export_dir: None,
             },
+            weekly_schedule: HashMap::new(),
+            pinned_exercise_notes: HashMap::new(),
+            workout_tags: HashMap::new(),
         }
     }
 }
@@ -181,6 +205,14 @@ impl SettingsStore {
         }
         if !matches!(settings.analytics.e1rm_formula.as_str(), "epley" | "brzycki") {
             return Err(AppError::Validation("Invalid e1RM formula".to_string()));
+        }
+        if !matches!(settings.analytics.week_starts_on.as_str(), "monday" | "sunday") {
+            return Err(AppError::Validation("Invalid week start day".to_string()));
+        }
+        if !(0.0..=1.0).contains(&settings.analytics.secondary_muscle_factor) {
+            return Err(AppError::Validation(
+                "Secondary muscle factor must be between 0.0 and 1.0".to_string(),
+            ));
         }
         Ok(())
     }

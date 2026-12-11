@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   BarChart3,
+  Calculator,
   ClipboardList,
   Dumbbell,
   Play,
@@ -9,8 +10,10 @@ import {
   Search,
   Settings,
   User,
+  Users,
 } from "lucide-react";
-import { ipc } from "../../lib/ipc";
+import { Exercise, ipc } from "../../lib/ipc";
+import { formatEquipment } from "../../lib/units";
 
 type NavKey =
   | "logger"
@@ -35,11 +38,17 @@ export function CommandPalette({
   onNavigate,
   onStartEmptyWorkout,
   onStartRoutine,
+  onOpenPlateCalc,
+  onPreviewExercise,
+  onSwitchProfile,
 }: {
   onClose: () => void;
   onNavigate: (nav: NavKey) => void;
   onStartEmptyWorkout: () => void;
   onStartRoutine: (routineId: string) => void;
+  onOpenPlateCalc: () => void;
+  onPreviewExercise: (exercise: Exercise) => void;
+  onSwitchProfile: (profileId: string) => void;
 }) {
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
@@ -47,6 +56,16 @@ export function CommandPalette({
   const routinesQuery = useQuery({
     queryKey: ["routines"],
     queryFn: ipc.listRoutineTree,
+  });
+
+  const profilesQuery = useQuery({
+    queryKey: ["profiles"],
+    queryFn: ipc.listProfiles,
+  });
+
+  const exercisesQuery = useQuery({
+    queryKey: ["exercises", "", "", ""],
+    queryFn: () => ipc.searchExercises({}),
   });
 
   const items = useMemo<PaletteItem[]>(() => {
@@ -60,6 +79,17 @@ export function CommandPalette({
         onSelect: () => {
           onStartEmptyWorkout();
           onClose();
+        },
+      },
+      {
+        id: "action-plate-calc",
+        group: "Tools",
+        label: "Open Barbell Plate Calculator",
+        sublabel: "Compute plates per side for any target load",
+        icon: Calculator,
+        onSelect: () => {
+          onClose();
+          onOpenPlateCalc();
         },
       },
       {
@@ -148,16 +178,61 @@ export function CommandPalette({
       }),
     );
 
-    const all = [...base, ...routineItems];
+    const profileItems: PaletteItem[] = (profilesQuery.data?.profiles ?? [])
+      .filter((p) => p.id !== profilesQuery.data?.activeProfileId)
+      .map((p) => ({
+        id: `profile-${p.id}`,
+        group: "Switch Profile",
+        label: `Switch to ${p.name}`,
+        sublabel: p.trainingGoal.replace("_", " "),
+        icon: Users,
+        onSelect: () => {
+          onSwitchProfile(p.id);
+          onClose();
+        },
+      }));
+
     const q = query.trim().toLowerCase();
+    const exerciseItems: PaletteItem[] =
+      q.length >= 2
+        ? (exercisesQuery.data ?? [])
+            .filter((ex) => ex.name.toLowerCase().includes(q))
+            .slice(0, 8)
+            .map((ex) => ({
+              id: `exercise-${ex.id}`,
+              group: "Form Guide",
+              label: ex.name,
+              sublabel: formatEquipment(ex.equipment),
+              icon: Dumbbell,
+              onSelect: () => {
+                onClose();
+                onPreviewExercise(ex);
+              },
+            }))
+        : [];
+
+    const all = [...base, ...routineItems, ...profileItems];
     if (!q) return all;
-    return all.filter(
+    const filteredBase = all.filter(
       (item) =>
         item.label.toLowerCase().includes(q) ||
         (item.sublabel?.toLowerCase().includes(q) ?? false) ||
         item.group.toLowerCase().includes(q),
     );
-  }, [query, routinesQuery.data, onClose, onNavigate, onStartEmptyWorkout, onStartRoutine]);
+    return [...filteredBase, ...exerciseItems];
+  }, [
+    query,
+    routinesQuery.data,
+    profilesQuery.data,
+    exercisesQuery.data,
+    onClose,
+    onNavigate,
+    onStartEmptyWorkout,
+    onStartRoutine,
+    onOpenPlateCalc,
+    onPreviewExercise,
+    onSwitchProfile,
+  ]);
 
   useEffect(() => {
     setActiveIndex(0);
@@ -201,7 +276,7 @@ export function CommandPalette({
             autoFocus
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Jump to a view, start a workout, or launch a routine..."
+            placeholder="Jump to a view, search exercise form guides, open plates, or switch profile..."
             className="w-full bg-transparent text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none dark:text-slate-100"
           />
           <kbd className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-500 dark:bg-slate-800">

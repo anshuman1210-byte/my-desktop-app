@@ -1,19 +1,32 @@
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Info, Plus, Search, X } from "lucide-react";
 import { Exercise, ipc } from "../../lib/ipc";
 import { formatEquipment } from "../../lib/units";
 import { ExerciseFormModal, ExerciseThumb } from "./ExerciseFormModal";
 
+const SPLIT_CATEGORIES: { value: string; label: string }[] = [
+  { value: "", label: "All" },
+  { value: "upper_push", label: "Push" },
+  { value: "upper_pull", label: "Pull" },
+  { value: "legs", label: "Legs" },
+  { value: "core", label: "Core" },
+  { value: "cardio", label: "Cardio" },
+];
+
 export function ExercisePickerModal({
+  title = "Add Exercise",
   onSelect,
   onClose,
 }: {
+  title?: string;
   onSelect: (exercise: Exercise) => void;
   onClose: () => void;
 }) {
   const [query, setQuery] = useState("");
+  const [regionFilter, setRegionFilter] = useState("");
   const [muscleFilter, setMuscleFilter] = useState("");
+  const [activeIndex, setActiveIndex] = useState(0);
   const [previewExercise, setPreviewExercise] = useState<Exercise | null>(null);
 
   const musclesQuery = useQuery({
@@ -30,12 +43,67 @@ export function ExercisePickerModal({
       }),
   });
 
+  const muscleRegionMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const m of musclesQuery.data ?? []) {
+      map.set(m.id, m.region);
+    }
+    return map;
+  }, [musclesQuery.data]);
+
+  const availableMuscles = useMemo(() => {
+    const all = musclesQuery.data ?? [];
+    if (!regionFilter) return all;
+    return all.filter((m) => m.region === regionFilter);
+  }, [musclesQuery.data, regionFilter]);
+
+  const exercises = useMemo(() => {
+    const list = exercisesQuery.data ?? [];
+    if (!regionFilter) return list;
+    return list.filter((ex) =>
+      ex.primaryMuscles.some((mgId) => muscleRegionMap.get(mgId) === regionFilter),
+    );
+  }, [exercisesQuery.data, regionFilter, muscleRegionMap]);
+
+  useEffect(() => {
+    setActiveIndex(0);
+  }, [query, regionFilter, muscleFilter]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (previewExercise) return;
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onClose();
+      } else if (e.key === "ArrowDown") {
+        e.preventDefault();
+        setActiveIndex((i) => (exercises.length ? (i + 1) % exercises.length : 0));
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        setActiveIndex((i) =>
+          exercises.length ? (i - 1 + exercises.length) % exercises.length : 0,
+        );
+      } else if (e.key === "Enter" && exercises[activeIndex]) {
+        e.preventDefault();
+        onSelect(exercises[activeIndex]);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [exercises, activeIndex, previewExercise, onClose, onSelect]);
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs">
-      <div className="flex max-h-[82vh] w-full max-w-xl flex-col rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-[#131822]">
+    <div
+      onClick={onClose}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="flex max-h-[82vh] w-full max-w-xl flex-col rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-[#131822]"
+      >
         <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4 dark:border-slate-800">
           <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-            Add Exercise
+            {title}
           </h2>
           <button
             onClick={onClose}
@@ -45,38 +113,77 @@ export function ExercisePickerModal({
           </button>
         </div>
 
-        <div className="grid grid-cols-1 gap-2.5 border-b border-slate-200 p-4 sm:grid-cols-12 dark:border-slate-800">
-          <div className="relative sm:col-span-7">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-            <input
-              type="text"
-              autoFocus
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search exercises..."
-              className="w-full rounded-lg border border-slate-200 bg-slate-50 py-2 pl-9 pr-3 text-sm text-slate-900 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
-            />
+        <div className="space-y-2.5 border-b border-slate-200 p-4 dark:border-slate-800">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {SPLIT_CATEGORIES.map((cat) => {
+              const active = regionFilter === cat.value;
+              return (
+                <button
+                  key={cat.label}
+                  type="button"
+                  onClick={() => {
+                    setRegionFilter(cat.value);
+                    if (
+                      cat.value &&
+                      muscleFilter &&
+                      muscleRegionMap.get(muscleFilter) !== cat.value
+                    ) {
+                      setMuscleFilter("");
+                    }
+                  }}
+                  className={`rounded-full px-2.5 py-1 text-[11px] font-semibold transition ${
+                    active
+                      ? "bg-blue-600 text-white"
+                      : "border border-slate-200 bg-slate-50 text-slate-600 hover:border-blue-500/40 dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-300"
+                  }`}
+                >
+                  {cat.label}
+                </button>
+              );
+            })}
           </div>
-          <select
-            value={muscleFilter}
-            onChange={(e) => setMuscleFilter(e.target.value)}
-            className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900 sm:col-span-5 dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
-          >
-            <option value="">All Muscles</option>
-            {(musclesQuery.data ?? []).map((m) => (
-              <option key={m.id} value={m.id}>
-                {m.name}
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-12">
+            <div className="relative sm:col-span-7">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+              <input
+                type="text"
+                autoFocus
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Search exercises..."
+                className="w-full rounded-lg border border-slate-200 bg-slate-50 py-2 pl-9 pr-3 text-sm text-slate-900 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
+              />
+            </div>
+            <select
+              value={muscleFilter}
+              onChange={(e) => setMuscleFilter(e.target.value)}
+              className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900 sm:col-span-5 dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
+            >
+              <option value="">
+                {regionFilter ? "All in Category" : "All Muscles"}
               </option>
-            ))}
-          </select>
+              {availableMuscles.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.name}
+                </option>
+              ))}
+            </select>
+          </div>
         </div>
 
         <div className="flex-1 divide-y divide-slate-100 overflow-y-auto dark:divide-slate-800/70">
-          {(exercisesQuery.data ?? []).map((ex) => (
+          {exercises.map((ex, idx) => {
+            const isHighlighted = idx === activeIndex;
+            return (
             <div
               key={ex.id}
+              onMouseEnter={() => setActiveIndex(idx)}
               onClick={() => onSelect(ex)}
-              className="flex w-full cursor-pointer items-center justify-between gap-3 px-5 py-2.5 text-left transition hover:bg-slate-50 dark:hover:bg-slate-800/50"
+              className={`flex w-full cursor-pointer items-center justify-between gap-3 px-5 py-2.5 text-left transition ${
+                isHighlighted
+                  ? "bg-blue-600/10 dark:bg-blue-500/15"
+                  : "hover:bg-slate-50 dark:hover:bg-slate-800/50"
+              }`}
             >
               <div className="flex min-w-0 items-center gap-3">
                 <ExerciseThumb
@@ -115,7 +222,8 @@ export function ExercisePickerModal({
                 </span>
               </div>
             </div>
-          ))}
+            );
+          })}
         </div>
       </div>
 

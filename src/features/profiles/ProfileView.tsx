@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  Award,
   Check,
+  Flame,
   Plus,
   Save,
   Trash2,
@@ -11,9 +13,11 @@ import {
   X,
 } from "lucide-react";
 import { ipc, UserProfile } from "../../lib/ipc";
-import { formatVolume } from "../../lib/units";
+import { formatVolume, initialsFor } from "../../lib/units";
 import { useSettingsStore } from "../../stores/useSettingsStore";
+import { useSyncStore } from "../../stores/useSyncStore";
 import { useTimerStore } from "../../stores/useTimerStore";
+import { ConfirmDialog } from "../../components/ui/ConfirmDialog";
 
 const AVATAR_COLORS = [
   "#2563EB",
@@ -40,13 +44,6 @@ const LEVELS: { value: UserProfile["experienceLevel"]; label: string }[] = [
   { value: "advanced", label: "Advanced" },
 ];
 
-export function initialsFor(name: string): string {
-  const parts = name.trim().split(/\s+/).filter(Boolean);
-  if (parts.length === 0) return "A";
-  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
-  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
-}
-
 export function ProfileView() {
   const queryClient = useQueryClient();
   const unit = useSettingsStore((s) => s.settings?.units.weight ?? "kg");
@@ -55,6 +52,7 @@ export function ProfileView() {
 
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [savedBanner, setSavedBanner] = useState(false);
+  const [deletingProfile, setDeletingProfile] = useState<UserProfile | null>(null);
 
   const profilesQuery = useQuery({
     queryKey: ["profiles"],
@@ -66,16 +64,23 @@ export function ProfileView() {
     queryFn: ipc.getProfileStats,
   });
 
+  const overviewQuery = useQuery({
+    queryKey: ["analyticsOverview", null],
+    queryFn: () => ipc.getAnalyticsOverview(null),
+  });
+
   const registry = profilesQuery.data;
   const activeProfile = registry?.profiles.find(
     (p) => p.id === registry.activeProfileId,
   );
 
   const [draft, setDraft] = useState<UserProfile | null>(null);
+  const [weeklyTargetStr, setWeeklyTargetStr] = useState("4");
 
   useEffect(() => {
     if (activeProfile) {
       setDraft(activeProfile);
+      setWeeklyTargetStr(String(activeProfile.weeklyTargetWorkouts));
     }
   }, [activeProfile]);
 
@@ -84,6 +89,7 @@ export function ProfileView() {
     hydrateSettings(settings);
     queryClient.clear();
     queryClient.invalidateQueries();
+    void useSyncStore.getState().syncInBackground(queryClient);
   };
 
   const updateMut = useMutation({
@@ -92,6 +98,7 @@ export function ProfileView() {
       queryClient.setQueryData(["profiles"], nextReg);
       setSavedBanner(true);
       window.setTimeout(() => setSavedBanner(false), 2000);
+      void useSyncStore.getState().syncInBackground(queryClient);
     },
   });
 
@@ -102,7 +109,10 @@ export function ProfileView() {
 
   const deleteMut = useMutation({
     mutationFn: (profileId: string) => ipc.deleteProfile(profileId),
-    onSuccess: (res) => handleProfileSwitched(res.settings),
+    onSuccess: (res) => {
+      setDeletingProfile(null);
+      handleProfileSwitched(res.settings);
+    },
   });
 
   if (!registry || !activeProfile || !draft) {
@@ -197,6 +207,185 @@ export function ProfileView() {
         </div>
       </section>
 
+      {/* Milestones & Achievement Badges */}
+      <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800/80 dark:bg-[#131822]">
+        {(() => {
+          const totalWorkouts = stats?.totalWorkouts ?? 0;
+          const totalVolumeKg = stats?.totalVolumeKg ?? 0;
+          const totalPrs = stats?.totalPrs ?? 0;
+          const streakWeeks = overviewQuery.data?.currentStreakWeeks ?? 0;
+
+          const milestones = [
+            {
+              id: "wk-1",
+              title: "First Session",
+              subtitle: "Complete 1 workout",
+              current: totalWorkouts,
+              target: 1,
+              icon: "🔥",
+            },
+            {
+              id: "wk-10",
+              title: "Habit Builder",
+              subtitle: "Complete 10 workouts",
+              current: totalWorkouts,
+              target: 10,
+              icon: "💪",
+            },
+            {
+              id: "wk-25",
+              title: "Quarter Century",
+              subtitle: "Complete 25 workouts",
+              current: totalWorkouts,
+              target: 25,
+              icon: "🏋️",
+            },
+            {
+              id: "wk-50",
+              title: "Iron Regular",
+              subtitle: "Complete 50 workouts",
+              current: totalWorkouts,
+              target: 50,
+              icon: "⚡",
+            },
+            {
+              id: "wk-100",
+              title: "Centurion",
+              subtitle: "Complete 100 workouts",
+              current: totalWorkouts,
+              target: 100,
+              icon: "👑",
+            },
+            {
+              id: "vol-10k",
+              title: "10K Club",
+              subtitle: "Lift 10,000 kg lifetime",
+              current: totalVolumeKg,
+              target: 10_000,
+              icon: "🐘",
+            },
+            {
+              id: "vol-100k",
+              title: "100K Tonnage",
+              subtitle: "Lift 100,000 kg lifetime",
+              current: totalVolumeKg,
+              target: 100_000,
+              icon: "🚀",
+            },
+            {
+              id: "vol-1m",
+              title: "Million-Kilo Titan",
+              subtitle: "Lift 1,000,000 kg lifetime",
+              current: totalVolumeKg,
+              target: 1_000_000,
+              icon: "🏆",
+            },
+            {
+              id: "pr-5",
+              title: "PR Hunter",
+              subtitle: "Set 5 personal records",
+              current: totalPrs,
+              target: 5,
+              icon: "🥇",
+            },
+            {
+              id: "pr-25",
+              title: "Record Breaker",
+              subtitle: "Set 25 personal records",
+              current: totalPrs,
+              target: 25,
+              icon: "🌟",
+            },
+            {
+              id: "str-4",
+              title: "4-Week Streak",
+              subtitle: "Train 4 consecutive weeks",
+              current: streakWeeks,
+              target: 4,
+              icon: "📅",
+            },
+            {
+              id: "str-12",
+              title: "12-Week Unstoppable",
+              subtitle: "Train 12 consecutive weeks",
+              current: streakWeeks,
+              target: 12,
+              icon: "💎",
+            },
+          ];
+
+          const unlockedCount = milestones.filter((m) => m.current >= m.target).length;
+
+          return (
+            <>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Award className="h-4 w-4 text-amber-500" />
+                  <h2 className="text-sm font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    Milestones &amp; Achievements
+                  </h2>
+                </div>
+                <div className="flex items-center gap-2 text-xs">
+                  {streakWeeks > 0 && (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2.5 py-0.5 font-semibold text-amber-500">
+                      <Flame className="h-3 w-3" />
+                      {streakWeeks}w streak
+                    </span>
+                  )}
+                  <span className="rounded-full bg-blue-500/10 px-2.5 py-0.5 font-semibold text-blue-500">
+                    {unlockedCount} / {milestones.length} unlocked
+                  </span>
+                </div>
+              </div>
+
+              <div className="mt-4 grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-4">
+                {milestones.map((m) => {
+                  const unlocked = m.current >= m.target;
+                  const pct = Math.min(100, Math.round((m.current / m.target) * 100));
+                  return (
+                    <div
+                      key={m.id}
+                      className={`rounded-xl border p-3 transition ${
+                        unlocked
+                          ? "border-amber-500/40 bg-amber-500/5"
+                          : "border-slate-200/80 bg-slate-50/70 opacity-75 dark:border-slate-800 dark:bg-[#0B0E14]"
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <span className={`text-lg ${unlocked ? "" : "grayscale"}`}>
+                          {m.icon}
+                        </span>
+                        {unlocked ? (
+                          <span className="rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-[9px] font-bold uppercase text-emerald-500">
+                            Earned
+                          </span>
+                        ) : (
+                          <span className="font-mono text-[10px] text-slate-400">
+                            {pct}%
+                          </span>
+                        )}
+                      </div>
+                      <div className="mt-1.5 text-xs font-semibold text-slate-900 dark:text-slate-100">
+                        {m.title}
+                      </div>
+                      <div className="mt-0.5 text-[10px] text-slate-500">{m.subtitle}</div>
+                      {!unlocked && (
+                        <div className="mt-2 h-1 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
+                          <div
+                            className="h-full rounded-full bg-blue-500"
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </>
+          );
+        })()}
+      </section>
+
       {/* Edit Active Profile */}
       <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800/80 dark:bg-[#131822]">
         <div className="flex items-center justify-between">
@@ -214,7 +403,12 @@ export function ProfileView() {
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            updateMut.mutate(draft);
+            const parsed = Math.max(
+              1,
+              Math.min(14, Math.round(Number(weeklyTargetStr) || 1)),
+            );
+            setWeeklyTargetStr(String(parsed));
+            updateMut.mutate({ ...draft, weeklyTargetWorkouts: parsed });
           }}
           className="mt-4 space-y-4"
         >
@@ -234,20 +428,31 @@ export function ProfileView() {
 
             <div>
               <label className="block text-xs font-medium text-slate-500">
-                Weekly Workout Target
+                Weekly Workout Target (1–14)
               </label>
               <input
                 type="number"
+                inputMode="numeric"
                 min={1}
                 max={14}
-                value={draft.weeklyTargetWorkouts}
-                onChange={(e) =>
-                  setDraft({
-                    ...draft,
-                    weeklyTargetWorkouts: Math.max(1, Number(e.target.value) || 1),
-                  })
-                }
-                className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
+                value={weeklyTargetStr}
+                onChange={(e) => {
+                  const raw = e.target.value;
+                  setWeeklyTargetStr(raw);
+                  const n = Math.round(Number(raw));
+                  if (raw.trim() !== "" && !Number.isNaN(n) && n >= 1 && n <= 14) {
+                    setDraft({ ...draft, weeklyTargetWorkouts: n });
+                  }
+                }}
+                onBlur={() => {
+                  const clamped = Math.max(
+                    1,
+                    Math.min(14, Math.round(Number(weeklyTargetStr) || 1)),
+                  );
+                  setWeeklyTargetStr(String(clamped));
+                  setDraft({ ...draft, weeklyTargetWorkouts: clamped });
+                }}
+                className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-base text-slate-900 focus:border-blue-500 focus:outline-none md:text-sm dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
               />
             </div>
 
@@ -397,7 +602,7 @@ export function ProfileView() {
                   )}
                   {registry.profiles.length > 1 && (
                     <button
-                      onClick={() => deleteMut.mutate(p.id)}
+                      onClick={() => setDeletingProfile(p)}
                       title="Delete profile and its local data"
                       className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-500/10 hover:text-rose-500"
                     >
@@ -410,6 +615,18 @@ export function ProfileView() {
           })}
         </div>
       </section>
+
+      {deletingProfile && (
+        <ConfirmDialog
+          title="Delete Local Profile?"
+          description={`This permanently deletes "${deletingProfile.name}" and removes its isolated SQLite database, routines, PRs, measurements, and progress photos from disk.`}
+          confirmLabel="Delete Profile Permanently"
+          requireTextMatch={deletingProfile.name}
+          isPending={deleteMut.isPending}
+          onCancel={() => setDeletingProfile(null)}
+          onConfirm={() => deleteMut.mutate(deletingProfile.id)}
+        />
+      )}
 
       {showCreateModal && (
         <CreateProfileModal
@@ -438,19 +655,24 @@ function CreateProfileModal({
     useState<UserProfile["trainingGoal"]>("hypertrophy");
   const [experienceLevel, setExperienceLevel] =
     useState<UserProfile["experienceLevel"]>("intermediate");
-  const [weeklyTargetWorkouts, setWeeklyTargetWorkouts] = useState(4);
+  const [weeklyTargetStr, setWeeklyTargetStr] = useState("4");
 
   const createMut = useMutation({
-    mutationFn: () =>
-      ipc.createProfile({
+    mutationFn: () => {
+      const clamped = Math.max(
+        1,
+        Math.min(14, Math.round(Number(weeklyTargetStr) || 4)),
+      );
+      return ipc.createProfile({
         name,
         avatarColor,
         bio,
         trainingGoal,
         experienceLevel,
-        weeklyTargetWorkouts,
+        weeklyTargetWorkouts: clamped,
         switchImmediately: true,
-      }),
+      });
+    },
     onSuccess: (res) => onCreated(res.settings),
   });
 
@@ -512,13 +734,19 @@ function CreateProfileModal({
               </label>
               <input
                 type="number"
+                inputMode="numeric"
                 min={1}
                 max={14}
-                value={weeklyTargetWorkouts}
-                onChange={(e) =>
-                  setWeeklyTargetWorkouts(Math.max(1, Number(e.target.value) || 1))
-                }
-                className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs dark:border-slate-700 dark:bg-[#0B0E14]"
+                value={weeklyTargetStr}
+                onChange={(e) => setWeeklyTargetStr(e.target.value)}
+                onBlur={() => {
+                  const clamped = Math.max(
+                    1,
+                    Math.min(14, Math.round(Number(weeklyTargetStr) || 1)),
+                  );
+                  setWeeklyTargetStr(String(clamped));
+                }}
+                className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-base md:text-xs dark:border-slate-700 dark:bg-[#0B0E14]"
               />
             </div>
           </div>

@@ -279,9 +279,59 @@ pub fn recalculate_prs_for_exercises(
     Ok(())
 }
 
+/// Recomputes `e1rm_kg` for every workout set using the given formula,
+/// then recalculates all Personal Records across every exercise that has
+/// completed workouts.
+pub fn recalculate_all_e1rms_and_prs(conn: &mut Connection, formula: &str) -> AppResult<()> {
+    let tx = conn.transaction()?;
+
+    let sets: Vec<(String, String, Option<f64>, Option<i64>)> = {
+        let mut stmt = tx.prepare(
+            "SELECT id, set_type, effective_weight_kg, reps FROM workout_sets",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        out
+    };
+
+    {
+        let mut upd = tx.prepare("UPDATE workout_sets SET e1rm_kg = ?1 WHERE id = ?2")?;
+        for (set_id, set_type, eff_w, reps) in sets {
+            let new_e1rm = match (eff_w, reps) {
+                (Some(w), Some(r)) if set_type != "warmup" => calculate_e1rm(w, r, formula),
+                _ => None,
+            };
+            upd.execute(params![new_e1rm, set_id])?;
+        }
+    }
+
+    let exercise_ids: HashSet<String> = {
+        let mut stmt = tx.prepare(
+            "SELECT DISTINCT we.exercise_id
+             FROM workout_exercises we
+             JOIN workouts w ON w.id = we.workout_id
+             WHERE w.status = 'completed'",
+        )?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
+        let mut set = HashSet::new();
+        for r in rows {
+            set.insert(r?);
+        }
+        set
+    };
+
+    recalculate_prs_for_exercises(&tx, &exercise_ids)?;
+    tx.commit()?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db::Database;
 
     #[test]
     fn e1rm_formulas_match_expected() {
@@ -289,5 +339,47 @@ mod tests {
         assert_eq!(calculate_e1rm(100.0, 10, "epley"), Some(133.33));
         assert_eq!(calculate_e1rm(100.0, 10, "brzycki"), Some(133.33));
         assert_eq!(calculate_e1rm(0.0, 10, "epley"), None);
+    }
+
+    #[test]
+    fn recalculates_historical_e1rm_and_prs_on_formula_switch() {
+        let db = Database::open_in_memory().expect("db init");
+        db.with_conn(|conn| {
+            let now = "2026-12-01T10:00:00Z";
+            conn.execute(
+                "INSERT INTO workouts (id, title, status, started_at, ended_at, duration_seconds, total_volume_kg, total_working_sets, total_reps, created_at, updated_at)
+                 VALUES ('w1', 'Push', 'completed', ?1, ?1, 3600, 1200, 1, 12, ?1, ?1)",
+                params![now],
+            )?;
+            conn.execute(
+                "INSERT INTO workout_exercises (id, workout_id, exercise_id, sort_order)
+                 VALUES ('we1', 'w1', 'ex-barbell-bench-press', 0)",
+                [],
+            )?;
+            // 100kg x 12: Epley = 140.0, Brzycki = 144.0
+            let epley = calculate_e1rm(100.0, 12, "epley");
+            conn.execute(
+                "INSERT INTO workout_sets (id, workout_exercise_id, set_index, set_type, weight_kg, reps, effective_weight_kg, e1rm_kg, set_volume_kg, is_completed)
+                 VALUES ('ws1', 'we1', 0, 'normal', 100.0, 12, 100.0, ?1, 1200.0, 1)",
+                params![epley],
+            )?;
+
+            recalculate_all_e1rms_and_prs(conn, "brzycki")?;
+
+            let stored_e1rm: f64 = conn.query_row(
+                "SELECT e1rm_kg FROM workout_sets WHERE id = 'ws1'",
+                [],
+                |r| r.get(0),
+            )?;
+            let pr_e1rm: f64 = conn.query_row(
+                "SELECT value FROM personal_records WHERE exercise_id = 'ex-barbell-bench-press' AND record_type = 'max_e1rm' AND is_current = 1",
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(stored_e1rm, 144.0);
+            assert_eq!(pr_e1rm, 144.0);
+            Ok(())
+        })
+        .expect("recalc should succeed");
     }
 }

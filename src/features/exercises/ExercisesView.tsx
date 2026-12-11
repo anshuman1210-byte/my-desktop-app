@@ -1,14 +1,17 @@
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Dumbbell, Info, Plus, Search, X } from "lucide-react";
+import { Dumbbell, Edit3, Info, Plus, Search, Trash2, X } from "lucide-react";
 import {
   CreateCustomExercisePayload,
   EquipmentType,
   Exercise,
   ExerciseType,
   ipc,
+  UpdateExercisePayload,
 } from "../../lib/ipc";
-import { formatEquipment, formatExerciseType } from "../../lib/units";
+import { extractErrorMessage, formatEquipment, formatExerciseType } from "../../lib/units";
+import { useSyncStore } from "../../stores/useSyncStore";
+import { ConfirmDialog } from "../../components/ui/ConfirmDialog";
 import {
   ExerciseFormModal,
   ExerciseThumb,
@@ -37,13 +40,35 @@ const EXERCISE_TYPE_OPTIONS: ExerciseType[] = [
   "distance_duration",
 ];
 
+const SPLIT_CATEGORIES: { value: string; label: string }[] = [
+  { value: "", label: "All" },
+  { value: "upper_push", label: "Push" },
+  { value: "upper_pull", label: "Pull" },
+  { value: "legs", label: "Legs" },
+  { value: "core", label: "Core" },
+  { value: "cardio", label: "Cardio" },
+];
+
 export function ExercisesView() {
   const queryClient = useQueryClient();
   const [query, setQuery] = useState("");
+  const [regionFilter, setRegionFilter] = useState("");
   const [muscleFilter, setMuscleFilter] = useState("");
   const [equipmentFilter, setEquipmentFilter] = useState("");
   const [showCreateModal, setShowCreateModal] = useState(false);
+  const [editingExercise, setEditingExercise] = useState<Exercise | null>(null);
+  const [deletingExercise, setDeletingExercise] = useState<Exercise | null>(null);
   const [selectedExercise, setSelectedExercise] = useState<Exercise | null>(null);
+
+  const archiveMut = useMutation({
+    mutationFn: (exerciseId: string) => ipc.archiveExercise(exerciseId),
+    onSuccess: () => {
+      setDeletingExercise(null);
+      queryClient.invalidateQueries({ queryKey: ["exercises"] });
+      queryClient.invalidateQueries({ queryKey: ["bootstrap"] });
+      useSyncStore.getState().scheduleSync(queryClient);
+    },
+  });
 
   const musclesQuery = useQuery({
     queryKey: ["muscles"],
@@ -68,6 +93,39 @@ export function ExercisesView() {
     return map;
   }, [musclesQuery.data]);
 
+  const muscleRegionMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const m of musclesQuery.data ?? []) {
+      map.set(m.id, m.region);
+    }
+    return map;
+  }, [musclesQuery.data]);
+
+  const availableMuscles = useMemo(() => {
+    const all = musclesQuery.data ?? [];
+    if (!regionFilter) return all;
+    return all.filter((m) => m.region === regionFilter);
+  }, [musclesQuery.data, regionFilter]);
+
+  const filteredExercises = useMemo(() => {
+    const list = exercisesQuery.data ?? [];
+    if (!regionFilter) return list;
+    return list.filter((ex) =>
+      ex.primaryMuscles.some((mgId) => muscleRegionMap.get(mgId) === regionFilter),
+    );
+  }, [exercisesQuery.data, regionFilter, muscleRegionMap]);
+
+  const handleSelectRegion = (nextRegion: string) => {
+    setRegionFilter(nextRegion);
+    if (
+      nextRegion &&
+      muscleFilter &&
+      muscleRegionMap.get(muscleFilter) !== nextRegion
+    ) {
+      setMuscleFilter("");
+    }
+  };
+
   return (
     <div className="flex h-full flex-col gap-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -77,7 +135,7 @@ export function ExercisesView() {
           </h1>
           <p className="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
             {exercisesQuery.data
-              ? `${exercisesQuery.data.length} exercises stored locally in SQLite`
+              ? `${filteredExercises.length} exercise${filteredExercises.length === 1 ? "" : "s"} shown`
               : "Loading exercises..."}
           </p>
         </div>
@@ -89,6 +147,27 @@ export function ExercisesView() {
           <Plus className="h-4 w-4" />
           New Custom Exercise
         </button>
+      </div>
+
+      {/* Push / Pull / Legs Category Pills */}
+      <div className="flex flex-wrap items-center gap-1.5">
+        {SPLIT_CATEGORIES.map((cat) => {
+          const active = regionFilter === cat.value;
+          return (
+            <button
+              key={cat.label}
+              type="button"
+              onClick={() => handleSelectRegion(cat.value)}
+              className={`rounded-full px-3 py-1 text-xs font-semibold transition ${
+                active
+                  ? "bg-blue-600 text-white shadow-xs"
+                  : "border border-slate-200 bg-white text-slate-600 hover:border-blue-500/40 hover:text-slate-900 dark:border-slate-800 dark:bg-[#131822] dark:text-slate-300 dark:hover:text-white"
+              }`}
+            >
+              {cat.label}
+            </button>
+          );
+        })}
       </div>
 
       {/* Filter Bar */}
@@ -109,8 +188,10 @@ export function ExercisesView() {
           onChange={(e) => setMuscleFilter(e.target.value)}
           className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-500 focus:outline-none md:col-span-3 dark:border-slate-800 dark:bg-[#131822] dark:text-slate-100"
         >
-          <option value="">All Muscle Groups</option>
-          {(musclesQuery.data ?? []).map((m) => (
+          <option value="">
+            {regionFilter ? "All Muscles in Category" : "All Muscle Groups"}
+          </option>
+          {availableMuscles.map((m) => (
             <option key={m.id} value={m.id}>
               {m.name}
             </option>
@@ -141,7 +222,7 @@ export function ExercisesView() {
           <div className="p-8 text-center text-sm text-rose-400">
             Failed to query SQLite exercise catalog.
           </div>
-        ) : (exercisesQuery.data ?? []).length === 0 ? (
+        ) : filteredExercises.length === 0 ? (
           <div className="flex flex-col items-center justify-center gap-2 p-12 text-center">
             <Dumbbell className="h-8 w-8 text-slate-500" />
             <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
@@ -153,7 +234,7 @@ export function ExercisesView() {
           </div>
         ) : (
           <ul className="divide-y divide-slate-100 dark:divide-slate-800/70">
-            {(exercisesQuery.data ?? []).map((ex) => (
+            {filteredExercises.map((ex) => (
               <li
                 key={ex.id}
                 onClick={() => setSelectedExercise(ex)}
@@ -173,6 +254,11 @@ export function ExercisesView() {
                       {ex.isCustom && (
                         <span className="rounded bg-violet-500/15 px-1.5 py-0.5 text-[11px] font-medium text-violet-400">
                           Custom
+                        </span>
+                      )}
+                      {ex.weightUnitOverride && (
+                        <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                          {ex.weightUnitOverride}
                         </span>
                       )}
                     </div>
@@ -219,6 +305,34 @@ export function ExercisesView() {
                     <Info className="h-3.5 w-3.5" />
                     Form
                   </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setEditingExercise(ex);
+                    }}
+                    title={
+                      ex.isCustom
+                        ? "Edit custom exercise"
+                        : "Customize default rest & weight unit override"
+                    }
+                    className="rounded-md p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                  >
+                    <Edit3 className="h-3.5 w-3.5" />
+                  </button>
+                  {ex.isCustom && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setDeletingExercise(ex);
+                      }}
+                      title="Delete or archive custom exercise"
+                      className="rounded-md p-1.5 text-slate-400 hover:bg-rose-500/10 hover:text-rose-500"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  )}
                 </div>
               </li>
             ))}
@@ -234,50 +348,94 @@ export function ExercisesView() {
         />
       )}
 
-      {showCreateModal && (
-        <CreateExerciseModal
+      {(showCreateModal || editingExercise) && (
+        <ExerciseEditorModal
+          initial={editingExercise}
           muscles={musclesQuery.data ?? []}
-          onClose={() => setShowCreateModal(false)}
-          onCreated={() => {
+          onClose={() => {
+            setShowCreateModal(false);
+            setEditingExercise(null);
+          }}
+          onSaved={() => {
             queryClient.invalidateQueries({ queryKey: ["exercises"] });
+            queryClient.invalidateQueries({ queryKey: ["activeWorkout"] });
+            queryClient.invalidateQueries({ queryKey: ["analyticsMuscles"] });
             queryClient.invalidateQueries({ queryKey: ["bootstrap"] });
             setShowCreateModal(false);
+            setEditingExercise(null);
+            useSyncStore.getState().scheduleSync(queryClient);
           }}
+        />
+      )}
+
+      {deletingExercise && (
+        <ConfirmDialog
+          title="Delete Custom Exercise?"
+          description={`Remove "${deletingExercise.name}" from your exercise catalog? If it appears in past workouts or routines, it will be archived safely so your history remains intact.`}
+          confirmLabel="Remove Exercise"
+          isPending={archiveMut.isPending}
+          onCancel={() => setDeletingExercise(null)}
+          onConfirm={() => archiveMut.mutate(deletingExercise.id)}
         />
       )}
     </div>
   );
 }
 
-function CreateExerciseModal({
+function ExerciseEditorModal({
+  initial,
   muscles,
   onClose,
-  onCreated,
+  onSaved,
 }: {
+  initial: Exercise | null;
   muscles: { id: string; name: string }[];
   onClose: () => void;
-  onCreated: () => void;
+  onSaved: () => void;
 }) {
-  const [name, setName] = useState("");
-  const [equipment, setEquipment] = useState<EquipmentType>("barbell");
-  const [exerciseType, setExerciseType] = useState<ExerciseType>("weight_reps");
-  const [defaultRestSec, setDefaultRestSec] = useState("90");
-  const [primaryMuscles, setPrimaryMuscles] = useState<string[]>(["chest"]);
-  const [secondaryMuscles, setSecondaryMuscles] = useState<string[]>([]);
+  const isBuiltinEdit = Boolean(initial && !initial.isCustom);
+  const [name, setName] = useState(initial?.name ?? "");
+  const [equipment, setEquipment] = useState<EquipmentType>(
+    initial?.equipment ?? "barbell",
+  );
+  const [exerciseType, setExerciseType] = useState<ExerciseType>(
+    initial?.exerciseType ?? "weight_reps",
+  );
+  const [defaultRestSec, setDefaultRestSec] = useState(
+    initial?.defaultRestSec !== null && initial?.defaultRestSec !== undefined
+      ? String(initial.defaultRestSec)
+      : "90",
+  );
+  const [weightUnitOverride, setWeightUnitOverride] = useState<"" | "kg" | "lb">(
+    initial?.weightUnitOverride ?? "",
+  );
+  const [instructions, setInstructions] = useState(initial?.instructions ?? "");
+  const [primaryMuscles, setPrimaryMuscles] = useState<string[]>(
+    initial?.primaryMuscles.length ? initial.primaryMuscles : ["chest"],
+  );
+  const [secondaryMuscles, setSecondaryMuscles] = useState<string[]>(
+    initial?.secondaryMuscles ?? [],
+  );
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const mutation = useMutation({
+  const createMut = useMutation({
     mutationFn: (payload: CreateCustomExercisePayload) =>
       ipc.createCustomExercise(payload),
-    onSuccess: onCreated,
+    onSuccess: onSaved,
     onError: (err: unknown) => {
-      setErrorMsg(
-        typeof err === "object" && err && "message" in err
-          ? String((err as { message: unknown }).message)
-          : "Failed to save custom exercise",
-      );
+      setErrorMsg(extractErrorMessage(err, "Failed to save custom exercise"));
     },
   });
+
+  const updateMut = useMutation({
+    mutationFn: (payload: UpdateExercisePayload) => ipc.updateExercise(payload),
+    onSuccess: onSaved,
+    onError: (err: unknown) => {
+      setErrorMsg(extractErrorMessage(err, "Failed to update exercise"));
+    },
+  });
+
+  const isPending = createMut.isPending || updateMut.isPending;
 
   const toggleMuscle = (list: string[], setter: (v: string[]) => void, id: string) => {
     setter(list.includes(id) ? list.filter((m) => m !== id) : [...list, id]);
@@ -286,24 +444,61 @@ function CreateExerciseModal({
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
-    mutation.mutate({
-      name,
-      equipment,
-      exerciseType,
-      instructions: null,
-      defaultRestSec: defaultRestSec ? Number(defaultRestSec) : null,
-      primaryMuscles,
-      secondaryMuscles: secondaryMuscles.filter((m) => !primaryMuscles.includes(m)),
-    });
+    const parsedRest = defaultRestSec.trim() ? Number(defaultRestSec) : null;
+    const unitVal = weightUnitOverride === "" ? null : weightUnitOverride;
+
+    if (initial) {
+      updateMut.mutate({
+        id: initial.id,
+        name: isBuiltinEdit ? null : name,
+        equipment: isBuiltinEdit ? null : equipment,
+        exerciseType: isBuiltinEdit ? null : exerciseType,
+        instructions: isBuiltinEdit ? null : instructions.trim() || null,
+        defaultRestSec: parsedRest,
+        weightUnitOverride: unitVal,
+        primaryMuscles: isBuiltinEdit ? null : primaryMuscles,
+        secondaryMuscles: isBuiltinEdit
+          ? null
+          : secondaryMuscles.filter((m) => !primaryMuscles.includes(m)),
+      });
+    } else {
+      createMut.mutate({
+        name,
+        equipment,
+        exerciseType,
+        instructions: instructions.trim() || null,
+        defaultRestSec: parsedRest,
+        weightUnitOverride: unitVal,
+        primaryMuscles,
+        secondaryMuscles: secondaryMuscles.filter((m) => !primaryMuscles.includes(m)),
+      });
+    }
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs">
-      <div className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-800 dark:bg-[#131822]">
+    <div
+      onClick={onClose}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-800 dark:bg-[#131822]"
+      >
         <div className="flex items-center justify-between">
-          <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
-            New Custom Exercise
-          </h2>
+          <div>
+            <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
+              {!initial
+                ? "New Custom Exercise"
+                : isBuiltinEdit
+                  ? `Customize: ${initial.name}`
+                  : "Edit Custom Exercise"}
+            </h2>
+            {isBuiltinEdit && (
+              <p className="mt-0.5 text-xs text-slate-500">
+                Override default rest timer or weight unit (e.g., lb stack in a kg gym).
+              </p>
+            )}
+          </div>
           <button
             onClick={onClose}
             className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
@@ -313,55 +508,61 @@ function CreateExerciseModal({
         </div>
 
         <form onSubmit={handleSubmit} className="mt-4 space-y-4">
-          <div>
-            <label className="block text-xs font-medium text-slate-600 dark:text-slate-400">
-              Exercise Name
-            </label>
-            <input
-              type="text"
-              required
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="e.g. Pendulum Squat"
-              className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
-            />
-          </div>
+          {!isBuiltinEdit && (
+            <>
+              <div>
+                <label className="block text-xs font-medium text-slate-600 dark:text-slate-400">
+                  Exercise Name
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="e.g. Pendulum Squat"
+                  className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
+                />
+              </div>
 
-          <div className="grid grid-cols-3 gap-3">
-            <div>
-              <label className="block text-xs font-medium text-slate-600 dark:text-slate-400">
-                Equipment
-              </label>
-              <select
-                value={equipment}
-                onChange={(e) => setEquipment(e.target.value as EquipmentType)}
-                className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
-              >
-                {EQUIPMENT_OPTIONS.map((eq) => (
-                  <option key={eq} value={eq}>
-                    {formatEquipment(eq)}
-                  </option>
-                ))}
-              </select>
-            </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400">
+                    Equipment
+                  </label>
+                  <select
+                    value={equipment}
+                    onChange={(e) => setEquipment(e.target.value as EquipmentType)}
+                    className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
+                  >
+                    {EQUIPMENT_OPTIONS.map((eq) => (
+                      <option key={eq} value={eq}>
+                        {formatEquipment(eq)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
 
-            <div>
-              <label className="block text-xs font-medium text-slate-600 dark:text-slate-400">
-                Tracking Type
-              </label>
-              <select
-                value={exerciseType}
-                onChange={(e) => setExerciseType(e.target.value as ExerciseType)}
-                className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
-              >
-                {EXERCISE_TYPE_OPTIONS.map((et) => (
-                  <option key={et} value={et}>
-                    {formatExerciseType(et)}
-                  </option>
-                ))}
-              </select>
-            </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400">
+                    Tracking Type
+                  </label>
+                  <select
+                    value={exerciseType}
+                    onChange={(e) => setExerciseType(e.target.value as ExerciseType)}
+                    className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
+                  >
+                    {EXERCISE_TYPE_OPTIONS.map((et) => (
+                      <option key={et} value={et}>
+                        {formatExerciseType(et)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+            </>
+          )}
 
+          <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="block text-xs font-medium text-slate-600 dark:text-slate-400">
                 Default Rest (s)
@@ -375,61 +576,97 @@ function CreateExerciseModal({
                 className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
               />
             </div>
-          </div>
 
-          <div>
-            <label className="block text-xs font-medium text-slate-600 dark:text-slate-400">
-              Primary Muscles (1.0× volume)
-            </label>
-            <div className="mt-1.5 flex max-h-28 flex-wrap gap-1.5 overflow-y-auto">
-              {muscles.map((m) => {
-                const active = primaryMuscles.includes(m.id);
-                return (
-                  <button
-                    type="button"
-                    key={m.id}
-                    onClick={() => toggleMuscle(primaryMuscles, setPrimaryMuscles, m.id)}
-                    className={`rounded-md px-2 py-1 text-xs font-medium transition ${
-                      active
-                        ? "bg-blue-600 text-white"
-                        : "bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
-                    }`}
-                  >
-                    {m.name}
-                  </button>
-                );
-              })}
+            <div>
+              <label className="block text-xs font-medium text-slate-600 dark:text-slate-400">
+                Weight Unit Override
+              </label>
+              <select
+                value={weightUnitOverride}
+                onChange={(e) =>
+                  setWeightUnitOverride(e.target.value as "" | "kg" | "lb")
+                }
+                className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
+              >
+                <option value="">Use Global Setting</option>
+                <option value="kg">Always KG</option>
+                <option value="lb">Always LB</option>
+              </select>
             </div>
           </div>
 
-          <div>
-            <label className="block text-xs font-medium text-slate-600 dark:text-slate-400">
-              Secondary Muscles (0.5× volume)
-            </label>
-            <div className="mt-1.5 flex max-h-24 flex-wrap gap-1.5 overflow-y-auto">
-              {muscles
-                .filter((m) => !primaryMuscles.includes(m.id))
-                .map((m) => {
-                  const active = secondaryMuscles.includes(m.id);
-                  return (
-                    <button
-                      type="button"
-                      key={m.id}
-                      onClick={() =>
-                        toggleMuscle(secondaryMuscles, setSecondaryMuscles, m.id)
-                      }
-                      className={`rounded-md px-2 py-1 text-xs font-medium transition ${
-                        active
-                          ? "bg-emerald-600 text-white"
-                          : "bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
-                      }`}
-                    >
-                      {m.name}
-                    </button>
-                  );
-                })}
-            </div>
-          </div>
+          {!isBuiltinEdit && (
+            <>
+              <div>
+                <label className="block text-xs font-medium text-slate-600 dark:text-slate-400">
+                  Form Cues / Instructions (optional)
+                </label>
+                <textarea
+                  rows={2}
+                  value={instructions}
+                  onChange={(e) => setInstructions(e.target.value)}
+                  placeholder="Setup, execution notes, or machine seat height..."
+                  className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-600 dark:text-slate-400">
+                  Primary Muscles (1.0× volume)
+                </label>
+                <div className="mt-1.5 flex max-h-28 flex-wrap gap-1.5 overflow-y-auto">
+                  {muscles.map((m) => {
+                    const active = primaryMuscles.includes(m.id);
+                    return (
+                      <button
+                        type="button"
+                        key={m.id}
+                        onClick={() =>
+                          toggleMuscle(primaryMuscles, setPrimaryMuscles, m.id)
+                        }
+                        className={`rounded-md px-2 py-1 text-xs font-medium transition ${
+                          active
+                            ? "bg-blue-600 text-white"
+                            : "bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
+                        }`}
+                      >
+                        {m.name}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-600 dark:text-slate-400">
+                  Secondary Muscles (synergist volume)
+                </label>
+                <div className="mt-1.5 flex max-h-24 flex-wrap gap-1.5 overflow-y-auto">
+                  {muscles
+                    .filter((m) => !primaryMuscles.includes(m.id))
+                    .map((m) => {
+                      const active = secondaryMuscles.includes(m.id);
+                      return (
+                        <button
+                          type="button"
+                          key={m.id}
+                          onClick={() =>
+                            toggleMuscle(secondaryMuscles, setSecondaryMuscles, m.id)
+                          }
+                          className={`rounded-md px-2 py-1 text-xs font-medium transition ${
+                            active
+                              ? "bg-emerald-600 text-white"
+                              : "bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
+                          }`}
+                        >
+                          {m.name}
+                        </button>
+                      );
+                    })}
+                </div>
+              </div>
+            </>
+          )}
 
           {errorMsg && <p className="text-xs text-rose-400">{errorMsg}</p>}
 
@@ -443,10 +680,10 @@ function CreateExerciseModal({
             </button>
             <button
               type="submit"
-              disabled={mutation.isPending}
+              disabled={isPending}
               className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-500 disabled:opacity-50"
             >
-              {mutation.isPending ? "Saving..." : "Save Exercise"}
+              {isPending ? "Saving..." : initial ? "Save Changes" : "Save Exercise"}
             </button>
           </div>
         </form>

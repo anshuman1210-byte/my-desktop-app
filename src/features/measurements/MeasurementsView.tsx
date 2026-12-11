@@ -9,10 +9,12 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { Camera, Columns2, Plus, Ruler, Trash2 } from "lucide-react";
+import { Camera, Columns2, ImagePlus, Plus, Ruler, Trash2 } from "lucide-react";
 import { ipc, MeasurementMetric, ProgressPhoto } from "../../lib/ipc";
-import { cmToIn, inToCm, kgToLb, lbToKg } from "../../lib/units";
+import { cmToIn, inToCm, kgToLb, lbToKg, todayLocalIsoDate } from "../../lib/units";
 import { useSettingsStore } from "../../stores/useSettingsStore";
+import { useSyncStore } from "../../stores/useSyncStore";
+import { ConfirmDialog } from "../../components/ui/ConfirmDialog";
 
 const RANGES: { label: string; days: number | null }[] = [
   { label: "30D", days: 30 },
@@ -77,11 +79,12 @@ function MetricsPanel() {
   const [selectedMetricId, setSelectedMetricId] = useState("body_weight");
   const [days, setDays] = useState<number | null>(90);
   const [inputValue, setInputValue] = useState("");
-  const [inputDate, setInputDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [inputDate, setInputDate] = useState(() => todayLocalIsoDate());
   const [inputNotes, setInputNotes] = useState("");
   const [showNewMetric, setShowNewMetric] = useState(false);
   const [newMetricName, setNewMetricName] = useState("");
   const [newMetricUnit, setNewMetricUnit] = useState("bpm");
+  const [deletingMetric, setDeletingMetric] = useState<MeasurementMetric | null>(null);
 
   const metricsQuery = useQuery({
     queryKey: ["measurementMetrics"],
@@ -137,6 +140,7 @@ function MetricsPanel() {
       setInputNotes("");
       queryClient.invalidateQueries({ queryKey: ["measurementMetrics"] });
       queryClient.invalidateQueries({ queryKey: ["measurementSeries"] });
+      useSyncStore.getState().scheduleSync(queryClient);
     },
   });
 
@@ -145,6 +149,7 @@ function MetricsPanel() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["measurementMetrics"] });
       queryClient.invalidateQueries({ queryKey: ["measurementSeries"] });
+      useSyncStore.getState().scheduleSync(queryClient);
     },
   });
 
@@ -160,6 +165,20 @@ function MetricsPanel() {
       setSelectedMetricId(created.id);
       setNewMetricName("");
       setShowNewMetric(false);
+      useSyncStore.getState().scheduleSync(queryClient);
+    },
+  });
+
+  const deleteMetricMut = useMutation({
+    mutationFn: (metricId: string) => ipc.deleteMeasurementMetric(metricId),
+    onSuccess: (_res, deletedId) => {
+      setDeletingMetric(null);
+      if (selectedMetricId === deletedId) {
+        setSelectedMetricId("body_weight");
+      }
+      queryClient.invalidateQueries({ queryKey: ["measurementMetrics"] });
+      queryClient.invalidateQueries({ queryKey: ["measurementSeries"] });
+      useSyncStore.getState().scheduleSync(queryClient);
     },
   });
 
@@ -230,22 +249,37 @@ function MetricsPanel() {
           {(metricsQuery.data ?? []).map((m) => {
             const active = m.id === selectedMetricId;
             return (
-              <button
+              <div
                 key={m.id}
                 onClick={() => setSelectedMetricId(m.id)}
-                className={`flex w-full items-center justify-between px-4 py-2.5 text-left transition ${
+                className={`flex w-full cursor-pointer items-center justify-between gap-2 px-4 py-2.5 text-left transition ${
                   active
                     ? "bg-blue-600/10 text-blue-600 dark:bg-blue-500/15 dark:text-blue-400"
                     : "hover:bg-slate-50 dark:hover:bg-slate-800/50"
                 }`}
               >
-                <span className="text-sm font-medium">{m.name}</span>
-                <span className="text-xs text-slate-500">
-                  {m.latestValueCanonical !== null
-                    ? `${toDisplay(m.latestValueCanonical, m)} ${unitLabelFor(m)}`
-                    : "—"}
-                </span>
-              </button>
+                <span className="truncate text-sm font-medium">{m.name}</span>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <span className="text-xs text-slate-500">
+                    {m.latestValueCanonical !== null
+                      ? `${toDisplay(m.latestValueCanonical, m)} ${unitLabelFor(m)}`
+                      : "—"}
+                  </span>
+                  {!m.isBuiltin && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setDeletingMetric(m);
+                      }}
+                      title="Delete custom metric"
+                      className="rounded p-1 text-slate-400 hover:text-rose-500"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
             );
           })}
         </div>
@@ -431,33 +465,55 @@ function MetricsPanel() {
           </section>
         )}
       </div>
+
+      {deletingMetric && (
+        <ConfirmDialog
+          title="Delete Custom Metric?"
+          description={`Permanently delete "${deletingMetric.name}" and all ${deletingMetric.entryCount} logged entries for it?`}
+          confirmLabel="Delete Metric"
+          isPending={deleteMetricMut.isPending}
+          onCancel={() => setDeletingMetric(null)}
+          onConfirm={() => deleteMetricMut.mutate(deletingMetric.id)}
+        />
+      )}
     </div>
   );
 }
 
-async function compressImageToBase64(file: File): Promise<{ base64: string; mime: string }> {
+function renderScaledJpegBase64(
+  img: HTMLImageElement,
+  maxDim: number,
+  quality: number,
+): string {
+  const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(img.width * scale));
+  canvas.height = Math.max(1, Math.round(img.height * scale));
+  const ctx = canvas.getContext("2d");
+  if (!ctx) {
+    throw new Error("Canvas unavailable");
+  }
+  ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+  const dataUrl = canvas.toDataURL("image/jpeg", quality);
+  return dataUrl.split(",")[1] ?? "";
+}
+
+async function compressImageWithThumb(
+  file: File,
+): Promise<{ base64: string; thumbBase64: string; mime: string }> {
   return new Promise((resolve, reject) => {
     const img = new Image();
     const url = URL.createObjectURL(file);
     img.onload = () => {
-      const maxDim = 1280;
-      const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
-      const canvas = document.createElement("canvas");
-      canvas.width = Math.round(img.width * scale);
-      canvas.height = Math.round(img.height * scale);
-      const ctx = canvas.getContext("2d");
-      if (!ctx) {
+      try {
+        const base64 = renderScaledJpegBase64(img, 1280, 0.82);
+        const thumbBase64 = renderScaledJpegBase64(img, 320, 0.72);
         URL.revokeObjectURL(url);
-        reject(new Error("Canvas unavailable"));
-        return;
+        resolve({ base64, thumbBase64, mime: "image/jpeg" });
+      } catch (err) {
+        URL.revokeObjectURL(url);
+        reject(err instanceof Error ? err : new Error("Failed to compress image"));
       }
-      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-      const dataUrl = canvas.toDataURL("image/jpeg", 0.82);
-      URL.revokeObjectURL(url);
-      resolve({
-        base64: dataUrl.split(",")[1] ?? "",
-        mime: "image/jpeg",
-      });
     };
     img.onerror = () => {
       URL.revokeObjectURL(url);
@@ -470,12 +526,14 @@ async function compressImageToBase64(file: File): Promise<{ base64: string; mime
 function PhotosPanel() {
   const queryClient = useQueryClient();
   const fileRef = useRef<HTMLInputElement>(null);
+  const cameraRef = useRef<HTMLInputElement>(null);
   const [pose, setPose] = useState<"front" | "side" | "back" | "other">("front");
-  const [date, setDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [date, setDate] = useState(() => todayLocalIsoDate());
   const [compareIds, setCompareIds] = useState<[string | null, string | null]>([
     null,
     null,
   ]);
+  const [deletingPhoto, setDeletingPhoto] = useState<ProgressPhoto | null>(null);
 
   const photosQuery = useQuery({
     queryKey: ["progressPhotos"],
@@ -484,9 +542,10 @@ function PhotosPanel() {
 
   const savePhotoMut = useMutation({
     mutationFn: async (file: File) => {
-      const { base64, mime } = await compressImageToBase64(file);
+      const { base64, thumbBase64, mime } = await compressImageWithThumb(file);
       return ipc.savePhotoBase64({
         dataBase64: base64,
+        thumbBase64,
         mimeType: mime,
         pose,
         recordedAt: `${date}T12:00:00Z`,
@@ -495,13 +554,20 @@ function PhotosPanel() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["progressPhotos"] });
+      useSyncStore.getState().scheduleSync(queryClient);
     },
   });
 
   const deletePhotoMut = useMutation({
     mutationFn: ipc.deletePhoto,
-    onSuccess: () => {
+    onSuccess: (_res, deletedId) => {
+      setCompareIds(([l, r]) => [
+        l === deletedId ? null : l,
+        r === deletedId ? null : r,
+      ]);
+      setDeletingPhoto(null);
       queryClient.invalidateQueries({ queryKey: ["progressPhotos"] });
+      useSyncStore.getState().scheduleSync(queryClient);
     },
   });
 
@@ -541,7 +607,19 @@ function PhotosPanel() {
           />
         </div>
 
-        <div>
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            ref={cameraRef}
+            type="file"
+            accept="image/*"
+            capture="environment"
+            className="hidden"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) savePhotoMut.mutate(f);
+              e.target.value = "";
+            }}
+          />
           <input
             ref={fileRef}
             type="file"
@@ -554,12 +632,22 @@ function PhotosPanel() {
             }}
           />
           <button
-            onClick={() => fileRef.current?.click()}
+            type="button"
+            onClick={() => cameraRef.current?.click()}
             disabled={savePhotoMut.isPending}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-500"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-500 md:hidden"
           >
             <Camera className="h-4 w-4" />
-            {savePhotoMut.isPending ? "Saving Locally..." : "Add Local Photo"}
+            {savePhotoMut.isPending ? "Saving..." : "Take Photo"}
+          </button>
+          <button
+            type="button"
+            onClick={() => fileRef.current?.click()}
+            disabled={savePhotoMut.isPending}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 md:border-transparent md:bg-blue-600 md:text-white md:hover:bg-blue-500 dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-200 md:dark:bg-blue-600 md:dark:text-white"
+          >
+            <ImagePlus className="h-4 w-4" />
+            {savePhotoMut.isPending ? "Saving..." : "Upload Photo"}
           </button>
         </div>
       </div>
@@ -581,27 +669,7 @@ function PhotosPanel() {
           </div>
           <div className="grid grid-cols-2 gap-4">
             {[leftPhoto, rightPhoto].map((p, idx) => (
-              <div
-                key={idx}
-                className="flex flex-col items-center rounded-lg bg-slate-100 p-2 dark:bg-[#0B0E14]"
-              >
-                {p ? (
-                  <>
-                    <img
-                      src={p.dataUrl}
-                      alt={p.pose}
-                      className="max-h-80 rounded object-contain"
-                    />
-                    <span className="mt-2 text-xs text-slate-500">
-                      {p.recordedAt.slice(0, 10)} · {p.pose}
-                    </span>
-                  </>
-                ) : (
-                  <div className="flex h-60 items-center text-xs text-slate-500">
-                    Click another photo below to compare
-                  </div>
-                )}
-              </div>
+              <ComparePhotoSlot key={p?.id ?? `empty-${idx}`} photo={p} />
             ))}
           </div>
         </div>
@@ -631,8 +699,9 @@ function PhotosPanel() {
                   className="block aspect-[3/4] w-full overflow-hidden bg-slate-950"
                 >
                   <img
-                    src={p.dataUrl}
+                    src={p.thumbDataUrl}
                     alt={p.pose}
+                    loading="lazy"
                     className="h-full w-full object-cover transition hover:scale-105"
                   />
                 </button>
@@ -646,7 +715,8 @@ function PhotosPanel() {
                     </div>
                   </div>
                   <button
-                    onClick={() => deletePhotoMut.mutate(p.id)}
+                    onClick={() => setDeletingPhoto(p)}
+                    title="Delete photo"
                     className="rounded p-1 text-slate-400 hover:text-rose-500"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
@@ -655,6 +725,47 @@ function PhotosPanel() {
               </div>
             );
           })}
+        </div>
+      )}
+
+      {deletingPhoto && (
+        <ConfirmDialog
+          title="Delete Progress Photo?"
+          description={`Permanently delete this ${deletingPhoto.pose} photo from ${deletingPhoto.recordedAt.slice(0, 10)}? The file will be removed from local disk.`}
+          confirmLabel="Delete Photo"
+          isPending={deletePhotoMut.isPending}
+          onCancel={() => setDeletingPhoto(null)}
+          onConfirm={() => deletePhotoMut.mutate(deletingPhoto.id)}
+        />
+      )}
+    </div>
+  );
+}
+
+function ComparePhotoSlot({ photo }: { photo: ProgressPhoto | null }) {
+  const fullQuery = useQuery({
+    queryKey: ["progressPhotoFull", photo?.id],
+    queryFn: () => ipc.getPhotoFull(photo!.id),
+    enabled: !!photo,
+    staleTime: 5 * 60 * 1000,
+  });
+
+  return (
+    <div className="flex flex-col items-center rounded-lg bg-slate-100 p-2 dark:bg-[#0B0E14]">
+      {photo ? (
+        <>
+          <img
+            src={fullQuery.data ?? photo.thumbDataUrl}
+            alt={photo.pose}
+            className="max-h-80 rounded object-contain"
+          />
+          <span className="mt-2 text-xs text-slate-500">
+            {photo.recordedAt.slice(0, 10)} · {photo.pose}
+          </span>
+        </>
+      ) : (
+        <div className="flex h-60 items-center text-xs text-slate-500">
+          Click another photo below to compare
         </div>
       )}
     </div>

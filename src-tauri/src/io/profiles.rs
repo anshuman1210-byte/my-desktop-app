@@ -21,6 +21,8 @@ pub struct UserProfile {
     pub experience_level: String, // "beginner" | "intermediate" | "advanced"
     pub weekly_target_workouts: u32,
     pub created_at: String,
+    #[serde(default)]
+    pub updated_at: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -71,6 +73,7 @@ impl ProfilesStore {
     }
 
     fn default_registry() -> ProfilesRegistry {
+        let now = Utc::now().to_rfc3339();
         ProfilesRegistry {
             active_profile_id: DEFAULT_PROFILE_ID.to_string(),
             profiles: vec![UserProfile {
@@ -81,7 +84,8 @@ impl ProfilesStore {
                 training_goal: "hypertrophy".to_string(),
                 experience_level: "intermediate".to_string(),
                 weekly_target_workouts: 4,
-                created_at: Utc::now().to_rfc3339(),
+                created_at: now.clone(),
+                updated_at: now,
             }],
         }
     }
@@ -102,6 +106,19 @@ impl ProfilesStore {
             .lock()
             .map_err(|_| AppError::Internal("Profiles mutex poisoned".to_string()))?;
         Ok(self.profile_dir(&guard.active_profile_id))
+    }
+
+    pub fn active_profile(&self) -> AppResult<UserProfile> {
+        let guard = self
+            .registry
+            .lock()
+            .map_err(|_| AppError::Internal("Profiles mutex poisoned".to_string()))?;
+        guard
+            .profiles
+            .iter()
+            .find(|p| p.id == guard.active_profile_id)
+            .cloned()
+            .ok_or_else(|| AppError::NotFound("Active profile not found".to_string()))
     }
 
     pub fn list(&self) -> AppResult<ProfilesRegistry> {
@@ -126,6 +143,7 @@ impl ProfilesStore {
             return Err(AppError::Validation("Profile name is required".to_string()));
         }
 
+        let now = Utc::now().to_rfc3339();
         let profile = UserProfile {
             id: Uuid::now_v7().to_string(),
             name: trimmed,
@@ -138,7 +156,8 @@ impl ProfilesStore {
             training_goal,
             experience_level,
             weekly_target_workouts: weekly_target_workouts.clamp(1, 14),
-            created_at: Utc::now().to_rfc3339(),
+            created_at: now.clone(),
+            updated_at: now,
         };
 
         let mut guard = self
@@ -173,10 +192,118 @@ impl ProfilesStore {
         target.training_goal = updated.training_goal;
         target.experience_level = updated.experience_level;
         target.weekly_target_workouts = updated.weekly_target_workouts.clamp(1, 14);
+        target.updated_at = Utc::now().to_rfc3339();
 
         let result = target.clone();
         Self::write_atomic(&self.registry_path, &guard)?;
         Ok(result)
+    }
+
+    pub fn update_with_timestamp(&self, updated: UserProfile) -> AppResult<UserProfile> {
+        let trimmed = updated.name.trim().to_string();
+        if trimmed.is_empty() {
+            return Err(AppError::Validation("Profile name is required".to_string()));
+        }
+
+        let mut guard = self
+            .registry
+            .lock()
+            .map_err(|_| AppError::Internal("Profiles mutex poisoned".to_string()))?;
+
+        let target = guard
+            .profiles
+            .iter_mut()
+            .find(|p| p.id == updated.id)
+            .ok_or_else(|| AppError::NotFound(format!("Profile {} not found", updated.id)))?;
+
+        target.name = trimmed;
+        target.avatar_color = updated.avatar_color;
+        target.bio = updated.bio.trim().to_string();
+        target.training_goal = updated.training_goal;
+        target.experience_level = updated.experience_level;
+        target.weekly_target_workouts = updated.weekly_target_workouts.clamp(1, 14);
+        target.updated_at = if updated.updated_at.trim().is_empty() {
+            Utc::now().to_rfc3339()
+        } else {
+            updated.updated_at
+        };
+
+        let result = target.clone();
+        Self::write_atomic(&self.registry_path, &guard)?;
+        Ok(result)
+    }
+
+    /// Merges remote profiles discovered in Supabase into the local profile registry
+    /// so profiles created on another device (macOS / iOS) appear automatically.
+    pub fn upsert_remote_profiles(&self, remote_profiles: Vec<UserProfile>) -> AppResult<usize> {
+        if remote_profiles.is_empty() {
+            return Ok(0);
+        }
+
+        let mut guard = self
+            .registry
+            .lock()
+            .map_err(|_| AppError::Internal("Profiles mutex poisoned".to_string()))?;
+
+        let active_id = guard.active_profile_id.clone();
+        let mut changed = 0usize;
+
+        for rp in remote_profiles {
+            if rp.id.trim().is_empty() || rp.name.trim().is_empty() {
+                continue;
+            }
+            if let Some(existing) = guard.profiles.iter_mut().find(|p| p.id == rp.id) {
+                // Active profile is merged with settings separately in sync_apply_remote
+                if existing.id == active_id {
+                    continue;
+                }
+                let local_ts = if existing.updated_at.is_empty() {
+                    existing.created_at.as_str()
+                } else {
+                    existing.updated_at.as_str()
+                };
+                if rp.updated_at.as_str() > local_ts {
+                    existing.name = rp.name;
+                    existing.avatar_color = rp.avatar_color;
+                    existing.bio = rp.bio;
+                    existing.training_goal = rp.training_goal;
+                    existing.experience_level = rp.experience_level;
+                    existing.weekly_target_workouts = rp.weekly_target_workouts.clamp(1, 14);
+                    existing.updated_at = rp.updated_at;
+                    changed += 1;
+                }
+            } else {
+                guard.profiles.push(UserProfile {
+                    id: rp.id,
+                    name: rp.name,
+                    avatar_color: if rp.avatar_color.trim().is_empty() {
+                        "#2563EB".to_string()
+                    } else {
+                        rp.avatar_color
+                    },
+                    bio: rp.bio,
+                    training_goal: rp.training_goal,
+                    experience_level: rp.experience_level,
+                    weekly_target_workouts: rp.weekly_target_workouts.clamp(1, 14),
+                    created_at: if rp.created_at.trim().is_empty() {
+                        Utc::now().to_rfc3339()
+                    } else {
+                        rp.created_at
+                    },
+                    updated_at: if rp.updated_at.trim().is_empty() {
+                        Utc::now().to_rfc3339()
+                    } else {
+                        rp.updated_at
+                    },
+                });
+                changed += 1;
+            }
+        }
+
+        if changed > 0 {
+            Self::write_atomic(&self.registry_path, &guard)?;
+        }
+        Ok(changed)
     }
 
     pub fn set_active(&self, profile_id: &str) -> AppResult<PathBuf> {

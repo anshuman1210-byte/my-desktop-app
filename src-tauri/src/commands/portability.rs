@@ -37,8 +37,18 @@ pub struct ExportJsonResult {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ExportCsvResult {
+    pub saved_path: String,
+    pub csv_content: String,
+    pub workout_count: usize,
+    pub row_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ImportSummaryDto {
     pub workouts_imported: usize,
+    pub workouts_skipped: usize,
     pub sets_imported: usize,
     pub routines_imported: usize,
     pub measurements_imported: usize,
@@ -55,10 +65,22 @@ struct FullJsonArchive {
     exported_at: String,
     settings: AppSettings,
     custom_exercises: Vec<ArchiveExercise>,
+    #[serde(default)]
+    custom_measurement_metrics: Vec<ArchiveMeasurementMetric>,
     routine_folders: Vec<ArchiveRoutineFolder>,
     routines: Vec<ArchiveRoutine>,
     workouts: Vec<ArchiveWorkout>,
     measurements: Vec<ArchiveMeasurement>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ArchiveMeasurementMetric {
+    id: String,
+    name: String,
+    unit_category: String,
+    custom_unit: Option<String>,
+    sort_order: i64,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -114,6 +136,10 @@ struct ArchiveRoutineSet {
     target_weight_kg: Option<f64>,
     target_reps_min: Option<i64>,
     target_reps_max: Option<i64>,
+    #[serde(default)]
+    target_duration_s: Option<i64>,
+    #[serde(default)]
+    target_distance_m: Option<f64>,
     target_rpe: Option<f64>,
 }
 
@@ -181,14 +207,12 @@ fn backups_dir(app: &AppHandle) -> AppResult<PathBuf> {
     Ok(dir)
 }
 
-#[tauri::command]
-pub fn backup_create_sqlite(
-    app: AppHandle,
-    db: State<'_, Database>,
-    settings_store: State<'_, SettingsStore>,
+pub fn run_sqlite_backup(
+    app: &AppHandle,
+    db: &Database,
+    settings: &AppSettings,
 ) -> AppResult<BackupFileInfo> {
-    let dir = backups_dir(&app)?;
-    let settings = settings_store.get()?;
+    let dir = backups_dir(app)?;
     let stamp = Utc::now().format("%Y-%m-%d-%H%M%S").to_string();
     let filename = format!("ironlog-{stamp}.db");
     let dest = dir.join(&filename);
@@ -219,6 +243,56 @@ pub fn backup_create_sqlite(
         size_bytes,
         kind: "sqlite".to_string(),
     })
+}
+
+#[tauri::command]
+pub fn backup_create_sqlite(
+    app: AppHandle,
+    db: State<'_, Database>,
+    settings_store: State<'_, SettingsStore>,
+) -> AppResult<BackupFileInfo> {
+    let settings = settings_store.get()?;
+    run_sqlite_backup(&app, &db, &settings)
+}
+
+#[tauri::command]
+pub fn backup_restore_sqlite(
+    app: AppHandle,
+    db: State<'_, Database>,
+    backup_name: String,
+) -> AppResult<String> {
+    let trimmed = backup_name.trim();
+    if trimmed.is_empty()
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains("..")
+        || !trimmed.ends_with(".db")
+    {
+        return Err(AppError::Validation(
+            "Invalid SQLite backup filename".to_string(),
+        ));
+    }
+
+    let dir = backups_dir(&app)?;
+    let source = dir.join(trimmed);
+    if !source.is_file() {
+        return Err(AppError::NotFound(format!(
+            "Backup file {trimmed} not found"
+        )));
+    }
+
+    // Create a safety snapshot before replacing the active database
+    let stamp = Utc::now().format("%Y-%m-%d-%H%M%S").to_string();
+    let safety_name = format!("pre-restore-{stamp}.db");
+    let safety_dest = dir.join(&safety_name);
+    let safety_str = safety_dest.to_string_lossy().to_string();
+    db.with_conn(|conn| {
+        conn.execute("VACUUM INTO ?1", params![safety_str])?;
+        Ok(())
+    })?;
+
+    db.restore_from(&source)?;
+    Ok(safety_name)
 }
 
 #[tauri::command]
@@ -356,7 +430,7 @@ pub fn export_full_json(
                 }
                 for ex in &mut rt.exercises {
                     let mut s_stmt = conn.prepare(
-                        "SELECT id, set_index, set_type, target_weight_kg, target_reps_min, target_reps_max, target_rpe
+                        "SELECT id, set_index, set_type, target_weight_kg, target_reps_min, target_reps_max, target_duration_s, target_distance_m, target_rpe
                          FROM routine_sets WHERE routine_exercise_id = ?1 ORDER BY set_index ASC",
                     )?;
                     let s_rows = s_stmt.query_map(params![ex.id], |r| {
@@ -367,7 +441,9 @@ pub fn export_full_json(
                             target_weight_kg: r.get(3)?,
                             target_reps_min: r.get(4)?,
                             target_reps_max: r.get(5)?,
-                            target_rpe: r.get(6)?,
+                            target_duration_s: r.get(6)?,
+                            target_distance_m: r.get(7)?,
+                            target_rpe: r.get(8)?,
                         })
                     })?;
                     for s in s_rows {
@@ -451,6 +527,27 @@ pub fn export_full_json(
             }
         }
 
+        // Custom measurement metrics
+        let mut custom_measurement_metrics = Vec::new();
+        {
+            let mut stmt = conn.prepare(
+                "SELECT id, name, unit_category, custom_unit, sort_order
+                 FROM measurement_metrics WHERE is_builtin = 0 ORDER BY sort_order ASC",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok(ArchiveMeasurementMetric {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    unit_category: r.get(2)?,
+                    custom_unit: r.get(3)?,
+                    sort_order: r.get(4)?,
+                })
+            })?;
+            for r in rows {
+                custom_measurement_metrics.push(r?);
+            }
+        }
+
         // Body measurements
         let mut measurements = Vec::new();
         {
@@ -477,6 +574,7 @@ pub fn export_full_json(
             exported_at: now_iso,
             settings,
             custom_exercises,
+            custom_measurement_metrics,
             routine_folders,
             routines,
             workouts,
@@ -499,198 +597,354 @@ pub fn export_full_json(
     })
 }
 
+fn csv_escape(value: &str) -> String {
+    if value.contains(',') || value.contains('"') || value.contains('\n') || value.contains('\r') {
+        format!("\"{}\"", value.replace('"', "\"\""))
+    } else {
+        value.to_string()
+    }
+}
+
+fn build_workouts_csv(conn: &Connection) -> AppResult<(String, usize, usize)> {
+    let mut stmt = conn.prepare(
+        "SELECT w.id, w.started_at, w.title, COALESCE(w.duration_seconds, 0),
+                e.name, e.equipment, ws.set_index, ws.set_type,
+                ws.weight_kg, ws.reps, ws.duration_seconds, ws.distance_meters,
+                ws.rpe, ws.e1rm_kg, ws.set_volume_kg, COALESCE(we.notes, '')
+         FROM workout_sets ws
+         JOIN workout_exercises we ON ws.workout_exercise_id = we.id
+         JOIN workouts w ON we.workout_id = w.id
+         JOIN exercises e ON we.exercise_id = e.id
+         WHERE w.status = 'completed' AND ws.is_completed = 1
+         ORDER BY w.started_at ASC, we.sort_order ASC, ws.set_index ASC",
+    )?;
+
+    let mut out = String::from(
+        "date,workout_title,workout_duration_s,exercise_name,equipment,set_index,set_type,weight_kg,weight_lb,reps,set_duration_s,distance_m,rpe,e1rm_kg,set_volume_kg,exercise_notes\n",
+    );
+    let mut workout_ids: HashSet<String> = HashSet::new();
+    let mut row_count = 0_usize;
+
+    let rows = stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, i64>(3)?,
+            r.get::<_, String>(4)?,
+            r.get::<_, String>(5)?,
+            r.get::<_, i64>(6)?,
+            r.get::<_, String>(7)?,
+            r.get::<_, Option<f64>>(8)?,
+            r.get::<_, Option<i64>>(9)?,
+            r.get::<_, Option<i64>>(10)?,
+            r.get::<_, Option<f64>>(11)?,
+            r.get::<_, Option<f64>>(12)?,
+            r.get::<_, Option<f64>>(13)?,
+            r.get::<_, Option<f64>>(14)?,
+            r.get::<_, String>(15)?,
+        ))
+    })?;
+
+    for row in rows {
+        let (
+            w_id,
+            started_at,
+            title,
+            w_dur,
+            ex_name,
+            equipment,
+            set_idx,
+            set_type,
+            weight_kg,
+            reps,
+            set_dur,
+            dist_m,
+            rpe,
+            e1rm_kg,
+            set_vol_kg,
+            ex_notes,
+        ) = row?;
+        workout_ids.insert(w_id);
+        row_count += 1;
+
+        let w_kg_str = weight_kg.map(|v| format!("{v}")).unwrap_or_default();
+        let w_lb_str = weight_kg
+            .map(|v| format!("{}", round2(v * 2.20462262185)))
+            .unwrap_or_default();
+        let reps_str = reps.map(|v| format!("{v}")).unwrap_or_default();
+        let dur_str = set_dur.map(|v| format!("{v}")).unwrap_or_default();
+        let dist_str = dist_m.map(|v| format!("{v}")).unwrap_or_default();
+        let rpe_str = rpe.map(|v| format!("{v}")).unwrap_or_default();
+        let e1rm_str = e1rm_kg.map(|v| format!("{v}")).unwrap_or_default();
+        let vol_str = set_vol_kg.map(|v| format!("{v}")).unwrap_or_default();
+
+        let line = [
+            csv_escape(&started_at),
+            csv_escape(&title),
+            w_dur.to_string(),
+            csv_escape(&ex_name),
+            csv_escape(&equipment),
+            (set_idx + 1).to_string(),
+            csv_escape(&set_type),
+            w_kg_str,
+            w_lb_str,
+            reps_str,
+            dur_str,
+            dist_str,
+            rpe_str,
+            e1rm_str,
+            vol_str,
+            csv_escape(&ex_notes),
+        ]
+        .join(",");
+        out.push_str(&line);
+        out.push('\n');
+    }
+
+    Ok((out, workout_ids.len(), row_count))
+}
+
+#[tauri::command]
+pub fn export_workouts_csv(
+    app: AppHandle,
+    db: State<'_, Database>,
+) -> AppResult<ExportCsvResult> {
+    let (csv_content, workout_count, row_count) = db.with_conn(|conn| build_workouts_csv(conn))?;
+    let dir = backups_dir(&app)?;
+    let stamp = Utc::now().format("%Y-%m-%d-%H%M%S").to_string();
+    let dest = dir.join(format!("workouts-{stamp}.csv"));
+    fs::write(&dest, &csv_content)?;
+
+    Ok(ExportCsvResult {
+        saved_path: dest.to_string_lossy().to_string(),
+        csv_content,
+        workout_count,
+        row_count,
+    })
+}
+
 #[tauri::command]
 pub fn import_full_json(
     db: State<'_, Database>,
     json_content: String,
 ) -> AppResult<ImportSummaryDto> {
-    let archive: FullJsonArchive = serde_json::from_str(&json_content)?;
+    db.with_conn(|conn| import_full_json_into_conn(conn, &json_content))
+}
+
+fn import_full_json_into_conn(
+    conn: &mut Connection,
+    json_content: &str,
+) -> AppResult<ImportSummaryDto> {
+    let archive: FullJsonArchive = serde_json::from_str(json_content)?;
     let now = Utc::now().to_rfc3339();
 
-    db.with_conn(|conn| {
-        let tx = conn.transaction()?;
-        let mut custom_exercises_created = 0_usize;
-        let mut routines_imported = 0_usize;
-        let mut workouts_imported = 0_usize;
-        let mut sets_imported = 0_usize;
-        let mut measurements_imported = 0_usize;
-        let mut affected_exercises: HashSet<String> = HashSet::new();
+    let tx = conn.transaction()?;
+    let mut custom_exercises_created = 0_usize;
+    let mut routines_imported = 0_usize;
+    let mut workouts_imported = 0_usize;
+    let mut workouts_skipped = 0_usize;
+    let mut sets_imported = 0_usize;
+    let mut measurements_imported = 0_usize;
+    let mut affected_exercises: HashSet<String> = HashSet::new();
 
-        for ex in &archive.custom_exercises {
-            let changed = tx.execute(
-                "INSERT OR IGNORE INTO exercises
-                 (id, name, equipment, exercise_type, instructions, default_rest_sec,
-                  weight_unit_override, is_custom, is_archived, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, 1, 0, ?7, ?7)",
-                params![
-                    ex.id,
-                    ex.name,
-                    ex.equipment,
-                    ex.exercise_type,
-                    ex.instructions,
-                    ex.default_rest_sec,
-                    now
-                ],
-            )?;
-            if changed > 0 {
-                custom_exercises_created += 1;
-            }
-            for mg in &ex.primary_muscles {
-                let _ = tx.execute(
-                    "INSERT OR IGNORE INTO exercise_muscles (exercise_id, muscle_group_id, role)
-                     VALUES (?1, ?2, 'primary')",
-                    params![ex.id, mg],
-                );
-            }
-            for mg in &ex.secondary_muscles {
-                let _ = tx.execute(
-                    "INSERT OR IGNORE INTO exercise_muscles (exercise_id, muscle_group_id, role)
-                     VALUES (?1, ?2, 'secondary')",
-                    params![ex.id, mg],
-                );
-            }
+    for ex in &archive.custom_exercises {
+        let changed = tx.execute(
+            "INSERT OR IGNORE INTO exercises
+             (id, name, equipment, exercise_type, instructions, default_rest_sec,
+              weight_unit_override, is_custom, is_archived, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, 1, 0, ?7, ?7)",
+            params![
+                ex.id,
+                ex.name,
+                ex.equipment,
+                ex.exercise_type,
+                ex.instructions,
+                ex.default_rest_sec,
+                now
+            ],
+        )?;
+        if changed > 0 {
+            custom_exercises_created += 1;
         }
-
-        for f in &archive.routine_folders {
-            tx.execute(
-                "INSERT OR IGNORE INTO routine_folders (id, name, sort_order, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?4)",
-                params![f.id, f.name, f.sort_order, now],
-            )?;
+        for mg in &ex.primary_muscles {
+            let _ = tx.execute(
+                "INSERT OR IGNORE INTO exercise_muscles (exercise_id, muscle_group_id, role)
+                 VALUES (?1, ?2, 'primary')",
+                params![ex.id, mg],
+            );
         }
+        for mg in &ex.secondary_muscles {
+            let _ = tx.execute(
+                "INSERT OR IGNORE INTO exercise_muscles (exercise_id, muscle_group_id, role)
+                 VALUES (?1, ?2, 'secondary')",
+                params![ex.id, mg],
+            );
+        }
+    }
 
-        for rt in &archive.routines {
-            let changed = tx.execute(
-                "INSERT OR IGNORE INTO routines (id, folder_id, name, notes, sort_order, is_archived, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, ?6)",
-                params![rt.id, rt.folder_id, rt.name, rt.notes, rt.sort_order, now],
-            )?;
-            if changed > 0 {
-                routines_imported += 1;
-                for ex in &rt.exercises {
+    for mm in &archive.custom_measurement_metrics {
+        let _ = tx.execute(
+            "INSERT OR IGNORE INTO measurement_metrics
+             (id, name, unit_category, custom_unit, is_builtin, sort_order)
+             VALUES (?1, ?2, ?3, ?4, 0, ?5)",
+            params![mm.id, mm.name, mm.unit_category, mm.custom_unit, mm.sort_order],
+        );
+    }
+
+    for f in &archive.routine_folders {
+        tx.execute(
+            "INSERT OR IGNORE INTO routine_folders (id, name, sort_order, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?4)",
+            params![f.id, f.name, f.sort_order, now],
+        )?;
+    }
+
+    for rt in &archive.routines {
+        let changed = tx.execute(
+            "INSERT OR IGNORE INTO routines (id, folder_id, name, notes, sort_order, is_archived, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, ?6)",
+            params![rt.id, rt.folder_id, rt.name, rt.notes, rt.sort_order, now],
+        )?;
+        if changed > 0 {
+            routines_imported += 1;
+            for ex in &rt.exercises {
+                tx.execute(
+                    "INSERT OR IGNORE INTO routine_exercises
+                     (id, routine_id, exercise_id, sort_order, superset_id, rest_seconds, notes)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    params![
+                        ex.id,
+                        rt.id,
+                        ex.exercise_id,
+                        ex.sort_order,
+                        ex.superset_id,
+                        ex.rest_seconds,
+                        ex.notes
+                    ],
+                )?;
+                for s in &ex.sets {
                     tx.execute(
-                        "INSERT OR IGNORE INTO routine_exercises
-                         (id, routine_id, exercise_id, sort_order, superset_id, rest_seconds, notes)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                        "INSERT OR IGNORE INTO routine_sets
+                         (id, routine_exercise_id, set_index, set_type, target_weight_kg, target_reps_min, target_reps_max, target_duration_s, target_distance_m, target_rpe)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                         params![
+                            s.id,
                             ex.id,
-                            rt.id,
-                            ex.exercise_id,
-                            ex.sort_order,
-                            ex.superset_id,
-                            ex.rest_seconds,
-                            ex.notes
+                            s.set_index,
+                            s.set_type,
+                            s.target_weight_kg,
+                            s.target_reps_min,
+                            s.target_reps_max,
+                            s.target_duration_s,
+                            s.target_distance_m,
+                            s.target_rpe
                         ],
                     )?;
-                    for s in &ex.sets {
-                        tx.execute(
-                            "INSERT OR IGNORE INTO routine_sets
-                             (id, routine_exercise_id, set_index, set_type, target_weight_kg, target_reps_min, target_reps_max, target_rpe)
-                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                            params![
-                                s.id,
-                                ex.id,
-                                s.set_index,
-                                s.set_type,
-                                s.target_weight_kg,
-                                s.target_reps_min,
-                                s.target_reps_max,
-                                s.target_rpe
-                            ],
-                        )?;
-                    }
                 }
             }
         }
+    }
 
-        for wk in &archive.workouts {
-            let changed = tx.execute(
-                "INSERT OR IGNORE INTO workouts
-                 (id, routine_id, title, notes, status, started_at, ended_at, duration_seconds,
-                  total_volume_kg, total_working_sets, total_reps, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, 'completed', ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11)",
-                params![
-                    wk.id,
-                    wk.routine_id,
-                    wk.title,
-                    wk.notes,
-                    wk.started_at,
-                    wk.ended_at,
-                    wk.duration_seconds,
-                    wk.total_volume_kg,
-                    wk.total_working_sets,
-                    wk.total_reps,
-                    now
-                ],
-            )?;
-            if changed > 0 {
-                workouts_imported += 1;
-                for ex in &wk.exercises {
-                    affected_exercises.insert(ex.exercise_id.clone());
+    for wk in &archive.workouts {
+        let changed = tx.execute(
+            "INSERT OR IGNORE INTO workouts
+             (id, routine_id, title, notes, status, started_at, ended_at, duration_seconds,
+              total_volume_kg, total_working_sets, total_reps, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, 'completed', ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11)",
+            params![
+                wk.id,
+                wk.routine_id,
+                wk.title,
+                wk.notes,
+                wk.started_at,
+                wk.ended_at,
+                wk.duration_seconds,
+                wk.total_volume_kg,
+                wk.total_working_sets,
+                wk.total_reps,
+                now
+            ],
+        )?;
+        if changed > 0 {
+            workouts_imported += 1;
+            for ex in &wk.exercises {
+                affected_exercises.insert(ex.exercise_id.clone());
+                tx.execute(
+                    "INSERT OR IGNORE INTO workout_exercises
+                     (id, workout_id, exercise_id, sort_order, superset_id, rest_seconds, notes)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    params![
+                        ex.id,
+                        wk.id,
+                        ex.exercise_id,
+                        ex.sort_order,
+                        ex.superset_id,
+                        ex.rest_seconds,
+                        ex.notes
+                    ],
+                )?;
+                for s in &ex.sets {
                     tx.execute(
-                        "INSERT OR IGNORE INTO workout_exercises
-                         (id, workout_id, exercise_id, sort_order, superset_id, rest_seconds, notes)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                        "INSERT OR IGNORE INTO workout_sets
+                         (id, workout_exercise_id, set_index, set_type, weight_kg, reps, duration_seconds,
+                          distance_meters, rpe, effective_weight_kg, e1rm_kg, set_volume_kg, is_completed)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
                         params![
+                            s.id,
                             ex.id,
-                            wk.id,
-                            ex.exercise_id,
-                            ex.sort_order,
-                            ex.superset_id,
-                            ex.rest_seconds,
-                            ex.notes
+                            s.set_index,
+                            s.set_type,
+                            s.weight_kg,
+                            s.reps,
+                            s.duration_seconds,
+                            s.distance_meters,
+                            s.rpe,
+                            s.effective_weight_kg,
+                            s.e1rm_kg,
+                            s.set_volume_kg,
+                            if s.is_completed { 1 } else { 0 }
                         ],
                     )?;
-                    for s in &ex.sets {
-                        tx.execute(
-                            "INSERT OR IGNORE INTO workout_sets
-                             (id, workout_exercise_id, set_index, set_type, weight_kg, reps, duration_seconds,
-                              distance_meters, rpe, effective_weight_kg, e1rm_kg, set_volume_kg, is_completed)
-                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
-                            params![
-                                s.id,
-                                ex.id,
-                                s.set_index,
-                                s.set_type,
-                                s.weight_kg,
-                                s.reps,
-                                s.duration_seconds,
-                                s.distance_meters,
-                                s.rpe,
-                                s.effective_weight_kg,
-                                s.e1rm_kg,
-                                s.set_volume_kg,
-                                if s.is_completed { 1 } else { 0 }
-                            ],
-                        )?;
-                        sets_imported += 1;
-                    }
+                    sets_imported += 1;
                 }
             }
+        } else {
+            workouts_skipped += 1;
         }
+    }
 
-        for m in &archive.measurements {
-            let changed = tx.execute(
-                "INSERT OR IGNORE INTO body_measurements
-                 (id, metric_id, value_canonical, recorded_at, notes, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![m.id, m.metric_id, m.value_canonical, m.recorded_at, m.notes, now],
-            )?;
-            if changed > 0 {
-                measurements_imported += 1;
-            }
+    for m in &archive.measurements {
+        // Ensure referenced metric exists before inserting measurement
+        let metric_exists: i64 = tx.query_row(
+            "SELECT COUNT(1) FROM measurement_metrics WHERE id = ?1",
+            params![m.metric_id],
+            |r| r.get(0),
+        )?;
+        if metric_exists == 0 {
+            continue;
         }
+        let changed = tx.execute(
+            "INSERT OR IGNORE INTO body_measurements
+             (id, metric_id, value_canonical, recorded_at, notes, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![m.id, m.metric_id, m.value_canonical, m.recorded_at, m.notes, now],
+        )?;
+        if changed > 0 {
+            measurements_imported += 1;
+        }
+    }
 
-        recalculate_prs_for_exercises(&tx, &affected_exercises)?;
-        tx.commit()?;
+    recalculate_prs_for_exercises(&tx, &affected_exercises)?;
+    tx.commit()?;
 
-        Ok(ImportSummaryDto {
-            workouts_imported,
-            sets_imported,
-            routines_imported,
-            measurements_imported,
-            custom_exercises_created,
-        })
+    Ok(ImportSummaryDto {
+        workouts_imported,
+        workouts_skipped,
+        sets_imported,
+        routines_imported,
+        measurements_imported,
+        custom_exercises_created,
     })
 }
 
@@ -703,6 +957,7 @@ pub fn import_csv(
     settings_store: State<'_, SettingsStore>,
     format: String,
     csv_content: String,
+    weight_unit: Option<String>,
 ) -> AppResult<ImportSummaryDto> {
     let settings = settings_store.get()?;
     db.with_conn(|conn| {
@@ -711,6 +966,7 @@ pub fn import_csv(
             &format,
             &csv_content,
             &settings.analytics.e1rm_formula,
+            weight_unit.as_deref(),
         )
     })
 }
@@ -720,6 +976,7 @@ fn import_csv_into_conn(
     format: &str,
     csv_content: &str,
     e1rm_formula: &str,
+    weight_unit_override: Option<&str>,
 ) -> AppResult<ImportSummaryDto> {
     let rows = parse_csv(csv_content);
     if rows.len() < 2 {
@@ -753,96 +1010,179 @@ fn import_csv_into_conn(
         set_type: String,
         weight_kg: Option<f64>,
         reps: Option<i64>,
+        duration_seconds: Option<i64>,
+        distance_meters: Option<f64>,
         rpe: Option<f64>,
     }
 
+    struct ParsedWorkoutGroup {
+        duration_seconds: Option<i64>,
+        ended_at: Option<String>,
+        sets: Vec<ParsedSet>,
+    }
+
     // Group rows by (start_iso, workout_title)
-    let mut grouped: BTreeMap<(String, String), Vec<ParsedSet>> = BTreeMap::new();
-    let uses_lbs = headers.contains_key("weight_lbs");
+    let mut grouped: BTreeMap<(String, String), ParsedWorkoutGroup> = BTreeMap::new();
+    let hevy_uses_lbs = headers.contains_key("weight_lbs");
+    let strong_uses_lbs = weight_unit_override == Some("lb")
+        || headers.contains_key("weight (lbs)")
+        || headers.contains_key("weight_lbs");
 
     for row in &rows[1..] {
         if row.iter().all(|c| c.trim().is_empty()) {
             continue;
         }
-        let (title, raw_date, ex_name, set_type, weight_kg, reps, rpe) = if format == "strong" {
-            let title = get_col(row, &["workout name"]).unwrap_or_else(|| "Imported Workout".to_string());
-            let raw_date = get_col(row, &["date"]).unwrap_or_else(|| Utc::now().to_rfc3339());
-            let ex_name = match get_col(row, &["exercise name"]) {
-                Some(n) => n,
-                None => continue,
-            };
-            let set_order = get_col(row, &["set order"]).unwrap_or_default().to_lowercase();
-            let set_type = if set_order == "w" {
-                "warmup"
-            } else if set_order == "d" {
-                "dropset"
-            } else if set_order == "f" {
-                "failure"
-            } else {
-                "normal"
-            }
-            .to_string();
-            let weight = get_col(row, &["weight"]).and_then(|v| v.parse::<f64>().ok());
-            let reps = get_col(row, &["reps"]).and_then(|v| v.parse::<f64>().ok()).map(|r| r.round() as i64);
-            let rpe = get_col(row, &["rpe"]).and_then(|v| v.parse::<f64>().ok());
-            (title, raw_date, ex_name, set_type, weight, reps, rpe)
-        } else {
-            // Hevy CSV format
-            let title = get_col(row, &["title"]).unwrap_or_else(|| "Imported Workout".to_string());
-            let raw_date = get_col(row, &["start_time"]).unwrap_or_else(|| Utc::now().to_rfc3339());
-            let ex_name = match get_col(row, &["exercise_title"]) {
-                Some(n) => n,
-                None => continue,
-            };
-            let st_raw = get_col(row, &["set_type"]).unwrap_or_default().to_lowercase();
-            let set_type = match st_raw.as_str() {
-                "warmup" => "warmup",
-                "dropset" => "dropset",
-                "failure" => "failure",
-                _ => "normal",
-            }
-            .to_string();
-            let weight = if uses_lbs {
-                get_col(row, &["weight_lbs"])
+        let (title, raw_date, workout_dur, raw_end, ex_name, set_type, weight_kg, reps, set_dur, set_dist, rpe) =
+            if format == "strong" {
+                let title =
+                    get_col(row, &["workout name"]).unwrap_or_else(|| "Imported Workout".to_string());
+                let raw_date = get_col(row, &["date"]).unwrap_or_else(|| Utc::now().to_rfc3339());
+                let ex_name = match get_col(row, &["exercise name"]) {
+                    Some(n) => n,
+                    None => continue,
+                };
+                let workout_dur = get_col(row, &["duration"]).and_then(|d| parse_human_duration_seconds(&d));
+                let set_order = get_col(row, &["set order"]).unwrap_or_default().to_lowercase();
+                let set_type = if set_order == "w" {
+                    "warmup"
+                } else if set_order == "d" {
+                    "dropset"
+                } else if set_order == "f" {
+                    "failure"
+                } else {
+                    "normal"
+                }
+                .to_string();
+                let raw_weight = get_col(row, &["weight", "weight (kg)", "weight (lbs)", "weight_lbs"])
+                    .and_then(|v| v.parse::<f64>().ok());
+                let weight = raw_weight.map(|w| {
+                    if strong_uses_lbs {
+                        round2(w / 2.20462262185)
+                    } else {
+                        round2(w)
+                    }
+                });
+                let reps = get_col(row, &["reps"])
                     .and_then(|v| v.parse::<f64>().ok())
-                    .map(|lb| round2(lb / 2.20462262185))
+                    .map(|r| r.round() as i64);
+                let set_dur = get_col(row, &["seconds"]).and_then(|v| v.parse::<f64>().ok()).map(|s| s.round() as i64);
+                let set_dist = get_col(row, &["distance"]).and_then(|v| v.parse::<f64>().ok());
+                let rpe = get_col(row, &["rpe"]).and_then(|v| v.parse::<f64>().ok());
+                (title, raw_date, workout_dur, None, ex_name, set_type, weight, reps, set_dur, set_dist, rpe)
             } else {
-                get_col(row, &["weight_kg"]).and_then(|v| v.parse::<f64>().ok())
+                // Hevy CSV format
+                let title =
+                    get_col(row, &["title"]).unwrap_or_else(|| "Imported Workout".to_string());
+                let raw_date =
+                    get_col(row, &["start_time"]).unwrap_or_else(|| Utc::now().to_rfc3339());
+                let raw_end = get_col(row, &["end_time"]);
+                let ex_name = match get_col(row, &["exercise_title"]) {
+                    Some(n) => n,
+                    None => continue,
+                };
+                let st_raw = get_col(row, &["set_type"]).unwrap_or_default().to_lowercase();
+                let set_type = match st_raw.as_str() {
+                    "warmup" => "warmup",
+                    "dropset" => "dropset",
+                    "failure" => "failure",
+                    _ => "normal",
+                }
+                .to_string();
+                let weight = if hevy_uses_lbs {
+                    get_col(row, &["weight_lbs"])
+                        .and_then(|v| v.parse::<f64>().ok())
+                        .map(|lb| round2(lb / 2.20462262185))
+                } else {
+                    get_col(row, &["weight_kg"]).and_then(|v| v.parse::<f64>().ok())
+                };
+                let reps = get_col(row, &["reps"])
+                    .and_then(|v| v.parse::<f64>().ok())
+                    .map(|r| r.round() as i64);
+                let set_dur = get_col(row, &["duration_seconds"])
+                    .and_then(|v| v.parse::<f64>().ok())
+                    .map(|s| s.round() as i64);
+                let set_dist = get_col(row, &["distance_km"])
+                    .and_then(|v| v.parse::<f64>().ok())
+                    .map(|km| round2(km * 1000.0))
+                    .or_else(|| {
+                        get_col(row, &["distance_miles"])
+                            .and_then(|v| v.parse::<f64>().ok())
+                            .map(|mi| round2(mi * 1609.344))
+                    });
+                let rpe = get_col(row, &["rpe"]).and_then(|v| v.parse::<f64>().ok());
+                (title, raw_date, None, raw_end, ex_name, set_type, weight, reps, set_dur, set_dist, rpe)
             };
-            let reps = get_col(row, &["reps"]).and_then(|v| v.parse::<f64>().ok()).map(|r| r.round() as i64);
-            let rpe = get_col(row, &["rpe"]).and_then(|v| v.parse::<f64>().ok());
-            (title, raw_date, ex_name, set_type, weight, reps, rpe)
-        };
 
         let start_iso = normalize_csv_timestamp(&raw_date);
-        grouped
-            .entry((start_iso, title))
-            .or_default()
-            .push(ParsedSet {
-                exercise_name: ex_name,
-                set_type,
-                weight_kg,
-                reps,
-                rpe,
-            });
+        let end_iso = raw_end.as_deref().map(normalize_csv_timestamp);
+        let computed_dur = workout_dur.or_else(|| {
+            let s_dt = DateTime::parse_from_rfc3339(&start_iso).ok()?;
+            let e_dt = DateTime::parse_from_rfc3339(end_iso.as_deref()?).ok()?;
+            let diff = e_dt.timestamp() - s_dt.timestamp();
+            if diff > 0 {
+                Some(diff.max(60))
+            } else {
+                None
+            }
+        });
+
+        let entry = grouped.entry((start_iso, title)).or_insert_with(|| ParsedWorkoutGroup {
+            duration_seconds: computed_dur,
+            ended_at: end_iso.clone(),
+            sets: Vec::new(),
+        });
+        if entry.duration_seconds.is_none() {
+            entry.duration_seconds = computed_dur;
+        }
+        if entry.ended_at.is_none() {
+            entry.ended_at = end_iso;
+        }
+        entry.sets.push(ParsedSet {
+            exercise_name: ex_name,
+            set_type,
+            weight_kg,
+            reps,
+            duration_seconds: set_dur,
+            distance_meters: set_dist,
+            rpe,
+        });
     }
 
     let now = Utc::now().to_rfc3339();
     let tx = conn.transaction()?;
 
     let mut workouts_imported = 0_usize;
+    let mut workouts_skipped = 0_usize;
     let mut sets_imported = 0_usize;
     let mut custom_exercises_created = 0_usize;
     let mut affected_exercises: HashSet<String> = HashSet::new();
 
-    for ((started_at, title), sets) in grouped {
+    for ((started_at, title), group) in grouped {
+        // Duplicate protection: skip if a completed workout with identical timestamp & title exists
+        let already_exists: i64 = tx.query_row(
+            "SELECT COUNT(1) FROM workouts
+             WHERE status = 'completed' AND started_at = ?1 AND LOWER(title) = LOWER(?2)",
+            params![started_at, title],
+            |r| r.get(0),
+        )?;
+        if already_exists > 0 {
+            workouts_skipped += 1;
+            continue;
+        }
+
         let workout_id = Uuid::now_v7().to_string();
         let bw = resolve_bodyweight_kg(&tx, &started_at)?;
+        let duration_seconds = group.duration_seconds.unwrap_or(3600);
+        let ended_at = group.ended_at.unwrap_or_else(|| {
+            DateTime::parse_from_rfc3339(&started_at)
+                .map(|dt| (dt + chrono::Duration::seconds(duration_seconds)).to_rfc3339())
+                .unwrap_or_else(|_| started_at.clone())
+        });
 
         // Group consecutive or same-exercise sets preserving encounter order
         let mut ex_order: Vec<String> = Vec::new();
         let mut ex_sets: HashMap<String, Vec<ParsedSet>> = HashMap::new();
-        for s in sets {
+        for s in group.sets {
             if !ex_sets.contains_key(&s.exercise_name) {
                 ex_order.push(s.exercise_name.clone());
             }
@@ -857,8 +1197,8 @@ fn import_csv_into_conn(
             "INSERT INTO workouts
              (id, routine_id, title, notes, status, started_at, ended_at, duration_seconds,
               total_volume_kg, total_working_sets, total_reps, created_at, updated_at)
-             VALUES (?1, NULL, ?2, 'Imported from CSV', 'completed', ?3, ?3, 3600, 0, 0, 0, ?4, ?4)",
-            params![workout_id, title, started_at, now],
+             VALUES (?1, NULL, ?2, 'Imported from CSV', 'completed', ?3, ?4, ?5, 0, 0, 0, ?6, ?6)",
+            params![workout_id, title, started_at, ended_at, duration_seconds, now],
         )?;
 
         for (sort_idx, ex_name) in ex_order.into_iter().enumerate() {
@@ -920,9 +1260,9 @@ fn import_csv_into_conn(
                     let ws_id = Uuid::now_v7().to_string();
                     tx.execute(
                         "INSERT INTO workout_sets
-                         (id, workout_exercise_id, set_index, set_type, weight_kg, reps, rpe,
+                         (id, workout_exercise_id, set_index, set_type, weight_kg, reps, duration_seconds, distance_meters, rpe,
                           effective_weight_kg, e1rm_kg, set_volume_kg, is_completed, completed_at)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 1, ?11)",
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 1, ?13)",
                         params![
                             ws_id,
                             we_id,
@@ -930,6 +1270,8 @@ fn import_csv_into_conn(
                             ps.set_type,
                             ps.weight_kg,
                             ps.reps,
+                            ps.duration_seconds,
+                            ps.distance_meters,
                             ps.rpe.filter(|v| *v >= 5.0 && *v <= 10.0),
                             eff_w,
                             e1rm,
@@ -954,11 +1296,59 @@ fn import_csv_into_conn(
 
     Ok(ImportSummaryDto {
         workouts_imported,
+        workouts_skipped,
         sets_imported,
         routines_imported: 0,
         measurements_imported: 0,
         custom_exercises_created,
     })
+}
+
+fn parse_human_duration_seconds(raw: &str) -> Option<i64> {
+    let s = raw.trim().to_lowercase();
+    if s.is_empty() {
+        return None;
+    }
+    if let Ok(secs) = s.parse::<f64>() {
+        return (secs > 0.0).then_some(secs.round() as i64);
+    }
+    if s.contains(':') {
+        let parts: Vec<i64> = s.split(':').filter_map(|p| p.trim().parse::<i64>().ok()).collect();
+        if parts.len() == 2 {
+            return Some(parts[0] * 60 + parts[1]);
+        }
+        if parts.len() == 3 {
+            return Some(parts[0] * 3600 + parts[1] * 60 + parts[2]);
+        }
+    }
+    let mut total: i64 = 0;
+    let mut num_buf = String::new();
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c.is_ascii_digit() {
+            num_buf.push(c);
+        } else if !num_buf.is_empty() && c.is_ascii_alphabetic() {
+            let val = num_buf.parse::<i64>().unwrap_or(0);
+            num_buf.clear();
+            let mut unit = String::from(c);
+            while let Some(&nc) = chars.peek() {
+                if nc.is_ascii_alphabetic() {
+                    unit.push(nc);
+                    chars.next();
+                } else {
+                    break;
+                }
+            }
+            if unit.starts_with('h') {
+                total += val * 3600;
+            } else if unit.starts_with('m') {
+                total += val * 60;
+            } else if unit.starts_with('s') {
+                total += val;
+            }
+        }
+    }
+    if total > 0 { Some(total) } else { None }
 }
 
 fn normalize_csv_timestamp(raw: &str) -> String {
@@ -1020,27 +1410,35 @@ mod tests {
     use super::*;
 
     #[test]
-    fn imports_hevy_csv_and_computes_prs() {
+    fn imports_hevy_csv_computes_prs_and_skips_duplicates() {
         let db = Database::open_in_memory().expect("db init");
-        let csv = "\
-title,start_time,end_time,description,exercise_title,superset_id,exercise_notes,set_index,set_type,weight_kg,reps,distance_km,duration_seconds,rpe
-Push Day,10 Dec 2026, 09:00,10 Dec 2026, 10:00,,Bench Press (Barbell),,,0,normal,80,8,,,8.0
-Push Day,10 Dec 2026, 09:00,10 Dec 2026, 10:00,,Bench Press (Barbell),,,1,normal,85,5,,,8.5
-";
-        // Quote dates containing commas properly as Hevy exports them
         let csv_quoted = "\
 title,start_time,end_time,description,exercise_title,superset_id,exercise_notes,set_index,set_type,weight_kg,reps,distance_km,duration_seconds,rpe
-Push Day,\"10 Dec 2026, 09:00\",\"10 Dec 2026, 10:00\",,Bench Press (Barbell),,,0,normal,80,8,,,8.0
-Push Day,\"10 Dec 2026, 09:00\",\"10 Dec 2026, 10:00\",,Bench Press (Barbell),,,1,normal,85,5,,,8.5
+Push Day,\"10 Dec 2026, 09:00\",\"10 Dec 2026, 09:45\",,Bench Press (Barbell),,,0,normal,80,8,,,8.0
+Push Day,\"10 Dec 2026, 09:00\",\"10 Dec 2026, 09:45\",,Bench Press (Barbell),,,1,normal,85,5,,,8.5
 ";
-        let _ = csv;
         let summary = db
-            .with_conn(|conn| import_csv_into_conn(conn, "hevy", csv_quoted, "epley"))
+            .with_conn(|conn| import_csv_into_conn(conn, "hevy", csv_quoted, "epley", None))
             .expect("hevy csv import should succeed");
 
         assert_eq!(summary.workouts_imported, 1);
+        assert_eq!(summary.workouts_skipped, 0);
         assert_eq!(summary.sets_imported, 2);
-        assert_eq!(summary.custom_exercises_created, 0); // Matched built-in Bench Press (Barbell)
+        assert_eq!(summary.custom_exercises_created, 0);
+
+        let dur: i64 = db
+            .with_conn(|conn| {
+                Ok(conn.query_row("SELECT duration_seconds FROM workouts LIMIT 1", [], |r| r.get(0))?)
+            })
+            .expect("duration query");
+        assert_eq!(dur, 2700); // 45 minutes
+
+        // Re-importing the exact same CSV should skip the duplicate workout
+        let dup = db
+            .with_conn(|conn| import_csv_into_conn(conn, "hevy", csv_quoted, "epley", None))
+            .expect("re-import should succeed");
+        assert_eq!(dup.workouts_imported, 0);
+        assert_eq!(dup.workouts_skipped, 1);
 
         let pr_count: i64 = db
             .with_conn(|conn| {
@@ -1048,5 +1446,81 @@ Push Day,\"10 Dec 2026, 09:00\",\"10 Dec 2026, 10:00\",,Bench Press (Barbell),,,
             })
             .expect("pr count");
         assert!(pr_count >= 3, "expected PRs to be generated, got {pr_count}");
+    }
+
+    #[test]
+    fn imports_strong_csv_in_lbs_and_parses_duration() {
+        let db = Database::open_in_memory().expect("db init");
+        let csv = "\
+Date,Workout Name,Duration,Exercise Name,Set Order,Weight,Reps,Distance,Seconds,RPE
+2026-12-05 08:00:00,Upper A,1h 10m,Bench Press (Barbell),1,220.462262185,5,,,8.5
+";
+        let summary = db
+            .with_conn(|conn| import_csv_into_conn(conn, "strong", csv, "epley", Some("lb")))
+            .expect("strong csv import should succeed");
+
+        assert_eq!(summary.workouts_imported, 1);
+        let (dur, weight_kg): (i64, f64) = db
+            .with_conn(|conn| {
+                let dur: i64 = conn.query_row("SELECT duration_seconds FROM workouts LIMIT 1", [], |r| r.get(0))?;
+                let w: f64 = conn.query_row("SELECT weight_kg FROM workout_sets LIMIT 1", [], |r| r.get(0))?;
+                Ok((dur, w))
+            })
+            .expect("query");
+        assert_eq!(dur, 4200);
+        assert_eq!(weight_kg, 100.0);
+    }
+
+    #[test]
+    fn imports_full_json_with_custom_measurement_metrics() {
+        let db = Database::open_in_memory().expect("db init");
+        let archive = FullJsonArchive {
+            schema_version: 1,
+            exported_at: "2026-12-10T00:00:00Z".to_string(),
+            settings: AppSettings::default(),
+            custom_exercises: vec![],
+            custom_measurement_metrics: vec![ArchiveMeasurementMetric {
+                id: "custom-rhr".to_string(),
+                name: "Resting HR".to_string(),
+                unit_category: "custom".to_string(),
+                custom_unit: Some("bpm".to_string()),
+                sort_order: 20,
+            }],
+            routine_folders: vec![],
+            routines: vec![],
+            workouts: vec![],
+            measurements: vec![ArchiveMeasurement {
+                id: "m1".to_string(),
+                metric_id: "custom-rhr".to_string(),
+                value_canonical: 54.0,
+                recorded_at: "2026-12-10T07:00:00Z".to_string(),
+                notes: None,
+            }],
+        };
+        let json = serde_json::to_string(&archive).unwrap();
+        let summary = db
+            .with_conn(|conn| import_full_json_into_conn(conn, &json))
+            .expect("json import with custom metric should succeed");
+        assert_eq!(summary.measurements_imported, 1);
+    }
+
+    #[test]
+    fn exports_workouts_to_escaped_csv() {
+        let db = Database::open_in_memory().expect("db init");
+        let csv_in = "\
+title,start_time,end_time,description,exercise_title,superset_id,exercise_notes,set_index,set_type,weight_kg,reps,distance_km,duration_seconds,rpe
+\"Push, Heavy\",\"10 Dec 2026, 09:00\",\"10 Dec 2026, 10:00\",,Bench Press (Barbell),,,0,normal,100,5,,,8.5
+";
+        db.with_conn(|conn| import_csv_into_conn(conn, "hevy", csv_in, "epley", None))
+            .expect("import");
+
+        let (csv_out, wk_count, row_count) = db
+            .with_conn(|conn| build_workouts_csv(conn))
+            .expect("csv export");
+        assert_eq!(wk_count, 1);
+        assert_eq!(row_count, 1);
+        assert!(csv_out.contains("\"Push, Heavy\""));
+        assert!(csv_out.contains("Bench Press (Barbell)"));
+        assert!(csv_out.contains(",100,220.46,5,"));
     }
 }

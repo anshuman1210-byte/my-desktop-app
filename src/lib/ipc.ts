@@ -12,6 +12,8 @@ export interface AnalyticsSettings {
   weekStartsOn: "monday" | "sunday";
 }
 
+export type TimerSoundPreset = "beep" | "bell" | "chime" | "pulse";
+
 export interface LoggerSettings {
   defaultRestSeconds: number;
   autoStartRestTimer: boolean;
@@ -19,6 +21,8 @@ export interface LoggerSettings {
   timerDesktopNotification: boolean;
   showRpeColumn: boolean;
   keepScreenAwake: boolean;
+  previousSetMode?: "overall" | "routine";
+  timerSoundPreset?: TimerSoundPreset;
 }
 
 export interface PlateCalculatorSettings {
@@ -42,6 +46,9 @@ export interface AppSettings {
   logger: LoggerSettings;
   plateCalculator: PlateCalculatorSettings;
   backup: BackupSettings;
+  weeklySchedule?: Record<string, string[]>;
+  pinnedExerciseNotes?: Record<string, string>;
+  workoutTags?: Record<string, string[]>;
 }
 
 export interface BootstrapInfo {
@@ -103,8 +110,21 @@ export interface CreateCustomExercisePayload {
   exerciseType: ExerciseType;
   instructions: string | null;
   defaultRestSec: number | null;
+  weightUnitOverride?: "kg" | "lb" | null;
   primaryMuscles: string[];
   secondaryMuscles: string[];
+}
+
+export interface UpdateExercisePayload {
+  id: string;
+  name?: string | null;
+  equipment?: EquipmentType | null;
+  exerciseType?: ExerciseType | null;
+  instructions?: string | null;
+  defaultRestSec: number | null;
+  weightUnitOverride: "kg" | "lb" | null;
+  primaryMuscles?: string[] | null;
+  secondaryMuscles?: string[] | null;
 }
 
 // ============================================================
@@ -187,6 +207,8 @@ export interface SaveRoutinePayload {
 export interface GhostSet {
   weightKg: number | null;
   reps: number | null;
+  durationSeconds: number | null;
+  distanceMeters: number | null;
   rpe: number | null;
 }
 
@@ -205,6 +227,8 @@ export interface WorkoutSet {
   setVolumeKg: number | null;
   isCompleted: boolean;
   previous: GhostSet | null;
+  targetRepsMin?: number | null;
+  targetRepsMax?: number | null;
 }
 
 export interface WorkoutExercise {
@@ -213,10 +237,13 @@ export interface WorkoutExercise {
   exerciseName: string;
   equipment: EquipmentType;
   exerciseType: ExerciseType;
+  weightUnitOverride: "kg" | "lb" | null;
   sortOrder: number;
   supersetId: string | null;
   restSeconds: number | null;
   notes: string | null;
+  bestWeightKg: number | null;
+  bestE1rmKg: number | null;
   sets: WorkoutSet[];
 }
 
@@ -254,6 +281,13 @@ export interface WorkoutFinishSummary {
   achievedPrs: AchievedPr[];
 }
 
+export interface WorkoutHistoryBestSet {
+  exerciseName: string;
+  setCount: number;
+  bestWeightKg: number | null;
+  bestReps: number | null;
+}
+
 export interface WorkoutHistoryItem {
   id: string;
   title: string;
@@ -265,6 +299,53 @@ export interface WorkoutHistoryItem {
   totalReps: number;
   prCount: number;
   exercises: string[];
+  bestSets?: WorkoutHistoryBestSet[];
+}
+
+export interface WorkoutHistoryPage {
+  items: WorkoutHistoryItem[];
+  totalCount: number;
+  hasMore: boolean;
+}
+
+export interface ExerciseHistorySet {
+  setIndex: number;
+  setType: SetType;
+  weightKg: number | null;
+  reps: number | null;
+  durationSeconds: number | null;
+  distanceMeters: number | null;
+  rpe: number | null;
+  e1rmKg: number | null;
+}
+
+export interface ExerciseSessionHistory {
+  workoutId: string;
+  workoutTitle: string;
+  startedAt: string;
+  notes: string | null;
+  bestE1rmKg: number | null;
+  maxWeightKg: number | null;
+  sessionVolumeKg: number;
+  totalDurationSeconds: number;
+  totalDistanceMeters: number;
+  sets: ExerciseHistorySet[];
+}
+
+export interface OverloadRecommendation {
+  exerciseId: string;
+  action: "increase_weight" | "increase_reps" | "hold" | "deload" | "ease_in";
+  readinessScore: number;
+  restDaysExercise: number | null;
+  primaryMuscleName: string | null;
+  primaryMuscleRecoveryPct: number;
+  lastWeightKg: number | null;
+  lastReps: number | null;
+  lastRpe: number | null;
+  suggestedWeightKg: number | null;
+  suggestedReps: number | null;
+  headline: string;
+  reason: string;
 }
 
 export interface UpsertWorkoutSetPayload {
@@ -296,6 +377,10 @@ export const ipc = {
     }),
   createCustomExercise: (payload: CreateCustomExercisePayload) =>
     invoke<Exercise>("exercise_create_custom", { payload }),
+  updateExercise: (payload: UpdateExercisePayload) =>
+    invoke<Exercise>("exercise_update", { payload }),
+  archiveExercise: (exerciseId: string) =>
+    invoke<void>("exercise_archive", { exerciseId }),
 
   // Routines
   listRoutineTree: () => invoke<RoutineTree>("routine_list_tree"),
@@ -307,19 +392,50 @@ export const ipc = {
     invoke<void>("routine_folder_delete", { id }),
   saveRoutine: (payload: SaveRoutinePayload) =>
     invoke<RoutineDetail>("routine_save", { payload }),
+  duplicateRoutine: (routineId: string) =>
+    invoke<RoutineDetail>("routine_duplicate", { routineId }),
   deleteRoutine: (id: string) => invoke<void>("routine_delete", { id }),
 
   // Workouts
+  getWorkout: (workoutId: string) =>
+    invoke<WorkoutDetail>("workout_get", { workoutId }),
   getActiveWorkout: () => invoke<WorkoutDetail | null>("workout_get_active"),
-  startWorkout: (routineId?: string | null, title?: string | null) =>
+  startWorkout: (
+    routineId?: string | null,
+    title?: string | null,
+    deload?: boolean,
+  ) =>
     invoke<WorkoutDetail>("workout_start", {
       routineId: routineId ?? null,
       title: title ?? null,
+      deload: deload ?? false,
     }),
   updateWorkoutMeta: (workoutId: string, title: string, notes: string | null) =>
     invoke<void>("workout_update_meta", { workoutId, title, notes }),
   addExerciseToWorkout: (workoutId: string, exerciseId: string) =>
     invoke<WorkoutDetail>("workout_add_exercise", { workoutId, exerciseId }),
+  updateWorkoutExercise: (
+    workoutId: string,
+    workoutExerciseId: string,
+    restSeconds: number | null,
+    notes: string | null,
+  ) =>
+    invoke<WorkoutDetail>("workout_update_exercise", {
+      workoutId,
+      workoutExerciseId,
+      restSeconds,
+      notes,
+    }),
+  swapWorkoutExercise: (
+    workoutId: string,
+    workoutExerciseId: string,
+    newExerciseId: string,
+  ) =>
+    invoke<WorkoutDetail>("workout_swap_exercise", {
+      workoutId,
+      workoutExerciseId,
+      newExerciseId,
+    }),
   removeExerciseFromWorkout: (workoutId: string, workoutExerciseId: string) =>
     invoke<WorkoutDetail>("workout_remove_exercise", {
       workoutId,
@@ -335,6 +451,14 @@ export const ipc = {
       workoutExerciseId,
       direction,
     }),
+  reorderExercisesInWorkout: (
+    workoutId: string,
+    orderedExerciseIds: string[],
+  ) =>
+    invoke<WorkoutDetail>("workout_reorder_exercises", {
+      workoutId,
+      orderedExerciseIds,
+    }),
   toggleSupersetInWorkout: (workoutId: string, workoutExerciseId: string) =>
     invoke<WorkoutDetail>("workout_toggle_superset", {
       workoutId,
@@ -342,6 +466,16 @@ export const ipc = {
     }),
   addSetToWorkout: (workoutId: string, workoutExerciseId: string) =>
     invoke<WorkoutDetail>("workout_add_set", { workoutId, workoutExerciseId }),
+  prependWarmupSets: (
+    workoutId: string,
+    workoutExerciseId: string,
+    sets: { weightKg: number; reps: number }[],
+  ) =>
+    invoke<WorkoutDetail>("workout_prepend_warmup_sets", {
+      workoutId,
+      workoutExerciseId,
+      sets,
+    }),
   deleteSetFromWorkout: (
     workoutId: string,
     workoutExerciseId: string,
@@ -368,8 +502,32 @@ export const ipc = {
     invoke<void>("workout_discard", { workoutId }),
   deleteWorkout: (workoutId: string) =>
     invoke<void>("workout_delete", { workoutId }),
-  listWorkouts: (limit?: number) =>
-    invoke<WorkoutHistoryItem[]>("workout_list", { limit: limit ?? 50 }),
+  listWorkouts: (params?: {
+    query?: string;
+    prsOnly?: boolean;
+    limit?: number;
+    offset?: number;
+  }) =>
+    invoke<WorkoutHistoryPage>("workout_list", {
+      query: params?.query?.trim() || null,
+      prsOnly: params?.prsOnly ?? false,
+      limit: params?.limit ?? 20,
+      offset: params?.offset ?? 0,
+    }),
+  repeatWorkout: (sourceWorkoutId: string) =>
+    invoke<WorkoutDetail>("workout_repeat", { sourceWorkoutId }),
+  saveWorkoutAsRoutine: (workoutId: string, routineName?: string | null) =>
+    invoke<string>("workout_save_as_routine", {
+      workoutId,
+      routineName: routineName ?? null,
+    }),
+  getExerciseHistory: (exerciseId: string, limit = 10) =>
+    invoke<ExerciseSessionHistory[]>("workout_exercise_history", {
+      exerciseId,
+      limit,
+    }),
+  getWorkoutOverloadAdvice: (workoutId: string) =>
+    invoke<OverloadRecommendation[]>("workout_overload_advice", { workoutId }),
 
   // Analytics
   getAnalyticsOverview: (days?: number | null) =>
@@ -381,6 +539,8 @@ export const ipc = {
       exerciseId,
       days: days ?? null,
     }),
+  getLoggedExercises: () =>
+    invoke<LoggedExerciseSummary[]>("analytics_logged_exercises"),
   getPrLedger: (params?: {
     exerciseId?: string | null;
     currentOnly?: boolean;
@@ -391,6 +551,14 @@ export const ipc = {
       currentOnly: params?.currentOnly ?? true,
       limit: params?.limit ?? 100,
     }),
+  getMuscleRecovery: () => invoke<MuscleRecovery[]>("analytics_muscle_recovery"),
+  getCardioSummary: (days?: number | null) =>
+    invoke<CardioAnalytics>("analytics_cardio_summary", { days: days ?? null }),
+  getPeriodComparison: (days?: number | null) =>
+    invoke<PeriodComparison>("analytics_period_comparison", { days: days ?? null }),
+  getStrengthStandards: () =>
+    invoke<StrengthStandards>("analytics_strength_standards"),
+  getFatigueCheck: () => invoke<FatigueCheck>("analytics_fatigue_check"),
 
   // Measurements & Photos
   listMeasurementMetrics: () =>
@@ -400,6 +568,8 @@ export const ipc = {
     unitCategory: "weight" | "length" | "percentage" | "custom";
     customUnit: string | null;
   }) => invoke<MeasurementMetric>("measurement_create_metric", { payload }),
+  deleteMeasurementMetric: (metricId: string) =>
+    invoke<void>("measurement_delete_metric", { metricId }),
   logMeasurement: (payload: {
     metricId: string;
     valueCanonical: number;
@@ -415,22 +585,35 @@ export const ipc = {
     }),
   savePhotoBase64: (payload: {
     dataBase64: string;
+    thumbBase64?: string | null;
     mimeType: string;
     pose: "front" | "side" | "back" | "other";
     recordedAt: string | null;
     notes: string | null;
   }) => invoke<ProgressPhoto>("photo_save_base64", { payload }),
   listPhotos: () => invoke<ProgressPhoto[]>("photo_list"),
+  getPhotoFull: (id: string) => invoke<string>("photo_get_full", { id }),
   deletePhoto: (id: string) => invoke<void>("photo_delete", { id }),
 
   // Portability & Backups
   createSqliteBackup: () => invoke<BackupFileInfo>("backup_create_sqlite"),
+  restoreSqliteBackup: (backupName: string) =>
+    invoke<string>("backup_restore_sqlite", { backupName }),
   listBackups: () => invoke<BackupFileInfo[]>("backup_list"),
   exportFullJson: () => invoke<ExportJsonResult>("export_full_json"),
+  exportWorkoutsCsv: () => invoke<ExportCsvResult>("export_workouts_csv"),
   importFullJson: (jsonContent: string) =>
     invoke<ImportSummary>("import_full_json", { jsonContent }),
-  importCsv: (format: "hevy" | "strong", csvContent: string) =>
-    invoke<ImportSummary>("import_csv", { format, csvContent }),
+  importCsv: (
+    format: "hevy" | "strong",
+    csvContent: string,
+    weightUnit?: "kg" | "lb" | null,
+  ) =>
+    invoke<ImportSummary>("import_csv", {
+      format,
+      csvContent,
+      weightUnit: weightUnit ?? null,
+    }),
 
   // User Profiles
   listProfiles: () => invoke<ProfilesRegistry>("profile_list"),
@@ -450,6 +633,26 @@ export const ipc = {
   deleteProfile: (profileId: string) =>
     invoke<SwitchProfileResult>("profile_delete", { profileId }),
   getProfileStats: () => invoke<ProfileStats>("profile_get_stats"),
+
+  // Cloud Sync (Supabase)
+  getSyncConfig: () => invoke<CloudSyncConfig>("sync_config_get"),
+  saveSyncConfig: (config: CloudSyncConfig) =>
+    invoke<CloudSyncConfig>("sync_config_save", { config }),
+  clearSyncSession: () => invoke<CloudSyncConfig>("sync_config_clear_session"),
+  getSyncSnapshot: () => invoke<LocalSyncSnapshot>("sync_get_snapshot"),
+  applyRemoteSync: (payload: ApplyRemoteSyncPayload) =>
+    invoke<ApplyRemoteSyncResult>("sync_apply_remote", { payload }),
+  markSyncCompleted: (newServerCursor: string | null) =>
+    invoke<string>("sync_mark_completed", { newServerCursor }),
+  resetSyncCursor: () => invoke<void>("sync_reset_cursor"),
+  readSyncPhotoBytes: (photoId: string) =>
+    invoke<SyncPhotoBytes>("sync_read_photo_bytes", { photoId }),
+  writeSyncPhotoBytes: (payload: {
+    relPath: string;
+    thumbRelPath: string;
+    fullBase64: string | null;
+    thumbBase64: string | null;
+  }) => invoke<void>("sync_write_photo_bytes", { payload }),
 };
 
 // ============================================================
@@ -464,6 +667,92 @@ export interface UserProfile {
   experienceLevel: "beginner" | "intermediate" | "advanced";
   weeklyTargetWorkouts: number;
   createdAt: string;
+  updatedAt?: string;
+}
+
+// ============================================================
+// CLOUD SYNC (SUPABASE)
+// ============================================================
+export interface CloudSyncConfig {
+  supabaseUrl: string;
+  supabaseAnonKey: string;
+  autoSync: boolean;
+  deviceId: string;
+  accessToken: string | null;
+  refreshToken: string | null;
+  expiresAt: number | null;
+  userId: string | null;
+  userEmail: string | null;
+}
+
+export interface SyncEntityRecord {
+  entityType:
+    | "exercise"
+    | "exercise_override"
+    | "routine_folder"
+    | "routine"
+    | "workout"
+    | "measurement_metric"
+    | "measurement"
+    | "photo";
+  entityId: string;
+  payload: Record<string, unknown>;
+  updatedAt: string;
+  deletedAt: string | null;
+}
+
+export interface SyncProfilePayload {
+  profileId: string;
+  name: string;
+  avatarColor: string;
+  bio: string;
+  trainingGoal: UserProfile["trainingGoal"];
+  experienceLevel: UserProfile["experienceLevel"];
+  weeklyTargetWorkouts: number;
+  settings: AppSettings;
+  updatedAt: string;
+}
+
+export interface LocalPhotoAsset {
+  id: string;
+  relPath: string;
+  thumbRelPath: string;
+  mimeType: string;
+  sha256: string;
+  hasFullFile: boolean;
+  hasThumbFile: boolean;
+}
+
+export interface LocalSyncSnapshot {
+  profile: SyncProfilePayload;
+  lastServerCursor: string | null;
+  lastSyncedAt: string | null;
+  entities: SyncEntityRecord[];
+  photoAssets: LocalPhotoAsset[];
+}
+
+export interface ApplyRemoteSyncPayload {
+  remoteProfile: SyncProfilePayload | null;
+  allRemoteProfiles?: SyncProfilePayload[];
+  remoteEntities: SyncEntityRecord[];
+  newServerCursor: string | null;
+}
+
+export interface ApplyRemoteSyncResult {
+  appliedUpserts: number;
+  appliedDeletes: number;
+  skippedOlder: number;
+  profileUpdated: boolean;
+  missingPhotoIds: string[];
+}
+
+export interface SyncPhotoBytes {
+  id: string;
+  relPath: string;
+  thumbRelPath: string;
+  mimeType: string;
+  fullBase64: string | null;
+  thumbBase64: string | null;
 }
 
 export interface ProfilesRegistry {
@@ -503,8 +792,16 @@ export interface ExportJsonResult {
   measurementCount: number;
 }
 
+export interface ExportCsvResult {
+  savedPath: string;
+  csvContent: string;
+  workoutCount: number;
+  rowCount: number;
+}
+
 export interface ImportSummary {
   workoutsImported: number;
+  workoutsSkipped: number;
   setsImported: number;
   routinesImported: number;
   measurementsImported: number;
@@ -548,7 +845,7 @@ export interface ProgressPhoto {
   recordedAt: string;
   pose: "front" | "side" | "back" | "other";
   notes: string | null;
-  dataUrl: string;
+  thumbDataUrl: string;
 }
 
 // ============================================================
@@ -589,6 +886,104 @@ export interface MuscleVolume {
   totalVolumeKg: number;
 }
 
+export interface MuscleRecovery {
+  muscleId: string;
+  muscleName: string;
+  region: string;
+  lastTrainedAt: string | null;
+  hoursSinceTrained: number | null;
+  recentSets72h: number;
+  recoveryPct: number;
+  status: "fresh" | "recovering" | "fatigued";
+}
+
+export interface CardioWeeklyPoint {
+  weekStart: string;
+  sessions: number;
+  durationSeconds: number;
+  distanceMeters: number;
+}
+
+export interface CardioSessionItem {
+  workoutId: string;
+  title: string;
+  date: string;
+  exerciseName: string;
+  durationSeconds: number;
+  distanceMeters: number;
+  notes: string | null;
+}
+
+export interface CardioAnalytics {
+  totalSessions: number;
+  totalDurationSeconds: number;
+  totalDistanceMeters: number;
+  avgPaceSecPerKm: number | null;
+  liftingSessions: number;
+  cardioSessions: number;
+  weekly: CardioWeeklyPoint[];
+  recentSessions: CardioSessionItem[];
+}
+
+export interface PeriodMetrics {
+  workouts: number;
+  volumeKg: number;
+  workingSets: number;
+  durationSeconds: number;
+  prCount: number;
+}
+
+export interface RadarMusclePoint {
+  axis: string;
+  currentSets: number;
+  previousSets: number;
+}
+
+export interface PeriodComparison {
+  periodDays: number;
+  current: PeriodMetrics;
+  previous: PeriodMetrics;
+  radar: RadarMusclePoint[];
+}
+
+export interface StrengthLiftRating {
+  exerciseId: string;
+  exerciseName: string;
+  category: "push" | "pull" | "squat" | "hinge";
+  bestE1rmKg: number | null;
+  bwRatio: number | null;
+  tier: "untrained" | "novice" | "intermediate" | "advanced" | "elite" | "unrated";
+  nextTier: string | null;
+  nextTierKg: number | null;
+  tierProgressPct: number;
+}
+
+export interface LiftSymmetryRatio {
+  label: string;
+  actualRatio: number;
+  idealMin: number;
+  idealMax: number;
+  status: "balanced" | "low" | "high";
+}
+
+export interface StrengthStandards {
+  bodyweightKg: number | null;
+  overallScore: number;
+  overallTier: string;
+  lifts: StrengthLiftRating[];
+  ratios: LiftSymmetryRatio[];
+}
+
+export interface FatigueCheck {
+  consecutiveTrainingWeeks: number;
+  avgRecentRpe: number | null;
+  recentRpeSets: number;
+  recentWeeklySets: number;
+  needsDeload: boolean;
+  level: "fresh" | "building" | "deload_recommended";
+  reason: string;
+}
+
 export interface ExerciseProgressPoint {
   date: string;
   workoutId: string;
@@ -598,14 +993,27 @@ export interface ExerciseProgressPoint {
   bestSetVolumeKg: number;
   sessionVolumeKg: number;
   totalReps: number;
+  bestDurationSeconds: number;
+  totalDurationSeconds: number;
+  totalDistanceMeters: number;
 }
 
 export interface ExerciseProgress {
   exerciseId: string;
+  exerciseType: ExerciseType;
   totalSessions: number;
   allTimeBestE1rmKg: number;
   allTimeMaxWeightKg: number;
+  allTimeBestDurationSeconds: number;
+  allTimeBestDistanceMeters: number;
+  latestBodyweightKg: number | null;
   points: ExerciseProgressPoint[];
+}
+
+export interface LoggedExerciseSummary {
+  exerciseId: string;
+  exerciseName: string;
+  sessionCount: number;
 }
 
 export interface PrLedgerItem {

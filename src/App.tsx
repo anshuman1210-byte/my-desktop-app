@@ -1,31 +1,56 @@
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Activity,
   BarChart3,
   ChevronDown,
   ClipboardList,
+  Cloud,
+  CloudOff,
   Database,
   Dumbbell,
   Play,
+  RefreshCw,
   Ruler,
   Search,
   Settings,
   Timer,
   User,
 } from "lucide-react";
-import { ipc } from "./lib/ipc";
-import { formatDuration } from "./lib/units";
+import { Exercise, ipc } from "./lib/ipc";
+import { formatDuration, initialsFor } from "./lib/units";
 import { useSettingsStore } from "./stores/useSettingsStore";
+import { useSyncStore } from "./stores/useSyncStore";
 import { useTimerStore } from "./stores/useTimerStore";
 import { CommandPalette } from "./components/ui/CommandPalette";
-import { ExercisesView } from "./features/exercises/ExercisesView";
-import { RoutinesView } from "./features/routines/RoutinesView";
+import { PlateCalcModal } from "./components/ui/PlateCalcModal";
+import { ExerciseFormModal } from "./components/ui/ExerciseFormModal";
 import { LoggerView } from "./features/logger/LoggerView";
-import { AnalyticsView } from "./features/analytics/AnalyticsView";
-import { MeasurementsView } from "./features/measurements/MeasurementsView";
-import { ProfileView, initialsFor } from "./features/profiles/ProfileView";
-import { SettingsView } from "./features/settings/SettingsView";
+
+const RoutinesView = lazy(() =>
+  import("./features/routines/RoutinesView").then((m) => ({ default: m.RoutinesView })),
+);
+const ExercisesView = lazy(() =>
+  import("./features/exercises/ExercisesView").then((m) => ({
+    default: m.ExercisesView,
+  })),
+);
+const AnalyticsView = lazy(() =>
+  import("./features/analytics/AnalyticsView").then((m) => ({
+    default: m.AnalyticsView,
+  })),
+);
+const MeasurementsView = lazy(() =>
+  import("./features/measurements/MeasurementsView").then((m) => ({
+    default: m.MeasurementsView,
+  })),
+);
+const ProfileView = lazy(() =>
+  import("./features/profiles/ProfileView").then((m) => ({ default: m.ProfileView })),
+);
+const SettingsView = lazy(() =>
+  import("./features/settings/SettingsView").then((m) => ({ default: m.SettingsView })),
+);
 
 type NavKey =
   | "logger"
@@ -46,16 +71,45 @@ const NAV_ITEMS: { key: NavKey; label: string; icon: typeof Dumbbell }[] = [
   { key: "settings", label: "Settings", icon: Settings },
 ];
 
+const MOBILE_TABS: { key: NavKey; label: string; icon: typeof Dumbbell }[] = [
+  { key: "logger", label: "Log", icon: Play },
+  { key: "routines", label: "Routines", icon: ClipboardList },
+  { key: "exercises", label: "Exercises", icon: Dumbbell },
+  { key: "analytics", label: "Stats", icon: BarChart3 },
+  { key: "measurements", label: "Body", icon: Ruler },
+];
+
 export default function App() {
   const queryClient = useQueryClient();
   const [activeNav, setActiveNav] = useState<NavKey>("logger");
   const [showPalette, setShowPalette] = useState(false);
+  const [showGlobalPlateCalc, setShowGlobalPlateCalc] = useState(false);
+  const [paletteExercise, setPaletteExercise] = useState<Exercise | null>(null);
   const [showProfileMenu, setShowProfileMenu] = useState(false);
   const hydrateSettings = useSettingsStore((s) => s.hydrate);
   const timerSoundEnabled = useSettingsStore(
     (s) => s.settings?.logger.timerSoundEnabled ?? true,
   );
+  const timerSoundPreset = useSettingsStore(
+    (s) => s.settings?.logger.timerSoundPreset ?? "beep",
+  );
+  const timerDesktopNotification = useSettingsStore(
+    (s) => s.settings?.logger.timerDesktopNotification ?? true,
+  );
+  const keepScreenAwake = useSettingsStore(
+    (s) => s.settings?.logger.keepScreenAwake ?? false,
+  );
   const timer = useTimerStore();
+  const syncConfig = useSyncStore((s) => s.config);
+  const syncStatus = useSyncStore((s) => s.status);
+  const syncHasPending = useSyncStore((s) => s.hasPendingChanges);
+  const syncLastError = useSyncStore((s) => s.lastError);
+  const hydrateSync = useSyncStore((s) => s.hydrate);
+  const syncNow = useSyncStore((s) => s.syncNow);
+  const syncInBackground = useSyncStore((s) => s.syncInBackground);
+  const isCloudSignedIn = Boolean(
+    syncConfig?.accessToken && syncConfig?.userId && syncConfig?.supabaseUrl,
+  );
 
   const bootstrapQuery = useQuery({
     queryKey: ["bootstrap"],
@@ -73,7 +127,8 @@ export default function App() {
   });
 
   const startWorkoutMut = useMutation({
-    mutationFn: (routineId?: string) => ipc.startWorkout(routineId ?? null, null),
+    mutationFn: (opts?: { routineId?: string; deload?: boolean }) =>
+      ipc.startWorkout(opts?.routineId ?? null, null, opts?.deload ?? false),
     onSuccess: (workout) => {
       queryClient.setQueryData(["activeWorkout"], workout);
       setActiveNav("logger");
@@ -88,8 +143,35 @@ export default function App() {
       setShowProfileMenu(false);
       queryClient.clear();
       queryClient.invalidateQueries();
+      void syncInBackground(queryClient);
     },
   });
+
+  // Hydrate Cloud Sync config and auto-sync on launch + app foreground resume
+  useEffect(() => {
+    void hydrateSync().then((cfg) => {
+      if (cfg.autoSync && cfg.accessToken && cfg.userId && cfg.supabaseUrl) {
+        void syncInBackground(queryClient);
+      }
+    });
+  }, [hydrateSync, syncInBackground, queryClient]);
+
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") {
+        void syncInBackground(queryClient, 30_000);
+      }
+    };
+    const onOnline = () => {
+      void syncInBackground(queryClient);
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("online", onOnline);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("online", onOnline);
+    };
+  }, [syncInBackground, queryClient]);
 
   useEffect(() => {
     if (bootstrapQuery.data?.settings) {
@@ -99,9 +181,12 @@ export default function App() {
 
   useEffect(() => {
     if (!timer.isRunning) return;
-    const id = window.setInterval(() => timer.tick(timerSoundEnabled), 500);
+    const id = window.setInterval(
+      () => timer.tick(timerSoundEnabled, timerDesktopNotification, timerSoundPreset),
+      500,
+    );
     return () => window.clearInterval(id);
-  }, [timer.isRunning, timer.tick, timerSoundEnabled]);
+  }, [timer.isRunning, timer.tick, timerSoundEnabled, timerDesktopNotification, timerSoundPreset]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -115,15 +200,50 @@ export default function App() {
   }, []);
 
   const activeWorkout = activeWorkoutQuery.data;
+
+  // Keep screen awake during active workouts when enabled (Screen Wake Lock API)
+  useEffect(() => {
+    if (!activeWorkout || !keepScreenAwake) return;
+    const nav = navigator as Navigator & {
+      wakeLock?: { request: (type: "screen") => Promise<{ release: () => Promise<void> }> };
+    };
+    if (!nav.wakeLock) return;
+
+    let sentinel: { release: () => Promise<void> } | null = null;
+    let cancelled = false;
+
+    const acquire = async () => {
+      try {
+        if (!cancelled && document.visibilityState === "visible") {
+          sentinel = await nav.wakeLock!.request("screen");
+        }
+      } catch {
+        // Ignore unsupported/power-saver rejections
+      }
+    };
+
+    void acquire();
+    const onVis = () => {
+      if (document.visibilityState === "visible") {
+        void acquire();
+      }
+    };
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      cancelled = true;
+      document.removeEventListener("visibilitychange", onVis);
+      void sentinel?.release().catch(() => {});
+    };
+  }, [activeWorkout, keepScreenAwake]);
   const registry = profilesQuery.data;
   const activeProfile = registry?.profiles.find(
     (p) => p.id === registry.activeProfileId,
   );
 
   return (
-    <div className="flex h-screen overflow-hidden bg-slate-50 text-slate-900 dark:bg-[#0B0E14] dark:text-slate-100">
-      {/* Sidebar */}
-      <aside className="flex w-60 shrink-0 flex-col border-r border-slate-200 bg-white dark:border-slate-800/80 dark:bg-[#0F131C]">
+    <div className="flex h-dvh flex-col overflow-hidden bg-slate-50 text-slate-900 md:flex-row dark:bg-[#0B0E14] dark:text-slate-100">
+      {/* Desktop Sidebar */}
+      <aside className="hidden w-60 shrink-0 flex-col border-r border-slate-200 bg-white md:flex dark:border-slate-800/80 dark:bg-[#0F131C]">
         <div className="flex items-center gap-2.5 px-5 py-5">
           <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-blue-600 text-white shadow-sm">
             <Activity className="h-4 w-4" />
@@ -248,17 +368,66 @@ export default function App() {
           </div>
         )}
 
-        {/* SQLite Status Footer */}
+        {/* SQLite & Cloud Sync Status Footer */}
         <div className="border-t border-slate-200 px-4 py-3 dark:border-slate-800/80">
-          <div className="flex items-center gap-2 text-xs">
-            <Database
-              className={`h-3.5 w-3.5 ${
-                bootstrapQuery.isSuccess ? "text-emerald-500" : "text-amber-500"
-              }`}
-            />
-            <span className="font-medium text-slate-700 dark:text-slate-300">
-              {bootstrapQuery.isSuccess ? "SQLite WAL Ready" : "Connecting..."}
+          <div className="flex items-center justify-between gap-2 text-xs">
+            <span className="flex items-center gap-2">
+              <Database
+                className={`h-3.5 w-3.5 ${
+                  bootstrapQuery.isSuccess ? "text-emerald-500" : "text-amber-500"
+                }`}
+              />
+              <span className="font-medium text-slate-700 dark:text-slate-300">
+                {bootstrapQuery.isSuccess ? "SQLite WAL Ready" : "Connecting..."}
+              </span>
             </span>
+            <button
+              type="button"
+              onClick={() => {
+                if (isCloudSignedIn) {
+                  void syncNow(queryClient, { silent: true });
+                } else {
+                  setActiveNav("settings");
+                }
+              }}
+              title={
+                isCloudSignedIn
+                  ? syncLastError
+                    ? `Cloud sync error: ${syncLastError} (click to retry)`
+                    : syncStatus === "syncing"
+                      ? "Syncing with Supabase..."
+                      : "Cloud Sync connected — click to Sync Now"
+                  : "Set up Supabase Cloud Sync in Settings"
+              }
+              className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-medium transition ${
+                syncStatus === "syncing"
+                  ? "bg-blue-500/15 text-blue-500"
+                  : syncStatus === "error"
+                    ? "bg-rose-500/15 text-rose-500"
+                    : syncHasPending && isCloudSignedIn
+                      ? "bg-amber-500/15 text-amber-500"
+                      : isCloudSignedIn
+                        ? "bg-emerald-500/10 text-emerald-500 hover:bg-emerald-500/20"
+                        : "text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+              }`}
+            >
+              {syncStatus === "syncing" ? (
+                <RefreshCw className="h-3 w-3 animate-spin" />
+              ) : isCloudSignedIn ? (
+                <Cloud className="h-3 w-3" />
+              ) : (
+                <CloudOff className="h-3 w-3" />
+              )}
+              {syncStatus === "syncing"
+                ? "Sync"
+                : syncStatus === "error"
+                  ? "Retry"
+                  : syncHasPending && isCloudSignedIn
+                    ? "Pending"
+                    : isCloudSignedIn
+                      ? "Synced"
+                      : "Cloud"}
+            </button>
           </div>
           {bootstrapQuery.data && (
             <p className="mt-1 text-[11px] text-slate-500">
@@ -269,31 +438,118 @@ export default function App() {
         </div>
       </aside>
 
-      {/* Main Content + Persistent Mini-Bar */}
-      <div className="relative flex flex-1 flex-col overflow-hidden">
-        <main className="flex-1 overflow-y-auto p-6">
-          {activeNav === "logger" && <LoggerView />}
-          {activeNav === "routines" && (
-            <RoutinesView
-              onStartWorkout={(routineId) => startWorkoutMut.mutate(routineId)}
-            />
-          )}
-          {activeNav === "exercises" && <ExercisesView />}
-          {activeNav === "analytics" && <AnalyticsView />}
-          {activeNav === "measurements" && <MeasurementsView />}
-          {activeNav === "profile" && <ProfileView />}
-          {activeNav === "settings" && <SettingsView bootstrap={bootstrapQuery.data} />}
+      {/* Main Content + Mobile Top/Bottom Bars + Persistent Mini-Bar */}
+      <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+        {/* Mobile Top Bar */}
+        <header className="safe-top flex shrink-0 items-center justify-between border-b border-slate-200 bg-white px-4 pb-2.5 md:hidden dark:border-slate-800/80 dark:bg-[#0F131C]">
+          <div className="flex items-center gap-2">
+            <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-blue-600 text-white shadow-sm">
+              <Activity className="h-3.5 w-3.5" />
+            </div>
+            <span className="text-sm font-bold tracking-tight">IronLog</span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            {isCloudSignedIn && (
+              <button
+                type="button"
+                onClick={() => void syncNow(queryClient, { silent: true })}
+                aria-label="Sync Now"
+                title={syncLastError ?? "Sync with Supabase"}
+                className={`flex h-9 w-9 items-center justify-center rounded-lg border transition ${
+                  syncStatus === "error"
+                    ? "border-rose-500/40 bg-rose-500/10 text-rose-500"
+                    : syncStatus === "syncing"
+                      ? "border-blue-500/40 bg-blue-500/10 text-blue-500"
+                      : "border-slate-200 bg-slate-50 text-emerald-500 dark:border-slate-800 dark:bg-[#0B0E14]"
+                }`}
+              >
+                {syncStatus === "syncing" ? (
+                  <RefreshCw className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Cloud className="h-4 w-4" />
+                )}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setShowPalette(true)}
+              aria-label="Quick Jump"
+              className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-600 active:bg-slate-200 dark:border-slate-800 dark:bg-[#0B0E14] dark:text-slate-300"
+            >
+              <Search className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveNav("profile")}
+              aria-label="Profile"
+              className={`flex h-9 items-center gap-1.5 rounded-lg border px-2 transition ${
+                activeNav === "profile"
+                  ? "border-blue-500 bg-blue-600/10 text-blue-500 ring-2 ring-blue-500/20"
+                  : "border-slate-200 bg-slate-50 text-slate-700 dark:border-slate-800 dark:bg-[#0B0E14] dark:text-slate-200"
+              }`}
+            >
+              {activeProfile ? (
+                <span
+                  className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-[9px] font-bold text-white"
+                  style={{ backgroundColor: activeProfile.avatarColor }}
+                >
+                  {initialsFor(activeProfile.name)}
+                </span>
+              ) : (
+                <User className="h-4 w-4" />
+              )}
+              <span className="max-w-[72px] truncate text-xs font-semibold">
+                {activeProfile?.name ?? "Profile"}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveNav("settings")}
+              aria-label="Settings"
+              className={`flex h-9 w-9 items-center justify-center rounded-lg border transition ${
+                activeNav === "settings"
+                  ? "border-blue-500 bg-blue-600/10 text-blue-500"
+                  : "border-slate-200 bg-slate-50 text-slate-600 dark:border-slate-800 dark:bg-[#0B0E14] dark:text-slate-300"
+              }`}
+            >
+              <Settings className="h-4 w-4" />
+            </button>
+          </div>
+        </header>
+
+        <main className="flex-1 overflow-y-auto p-3.5 sm:p-5 md:p-6">
+          <Suspense
+            fallback={
+              <div className="flex h-40 items-center justify-center text-xs text-slate-400">
+                Loading view...
+              </div>
+            }
+          >
+            {activeNav === "logger" && <LoggerView />}
+            {activeNav === "routines" && (
+              <RoutinesView
+                onStartWorkout={(routineId, deload) =>
+                  startWorkoutMut.mutate({ routineId, deload })
+                }
+              />
+            )}
+            {activeNav === "exercises" && <ExercisesView />}
+            {activeNav === "analytics" && <AnalyticsView />}
+            {activeNav === "measurements" && <MeasurementsView />}
+            {activeNav === "profile" && <ProfileView />}
+            {activeNav === "settings" && <SettingsView bootstrap={bootstrapQuery.data} />}
+          </Suspense>
         </main>
 
         {activeWorkout && activeNav !== "logger" && (
-          <div className="flex items-center justify-between border-t border-slate-200 bg-white px-6 py-3 shadow-lg dark:border-slate-800 dark:bg-[#131822]">
-            <div className="flex items-center gap-3">
-              <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-emerald-500" />
-              <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+          <div className="flex shrink-0 items-center justify-between gap-2 border-t border-slate-200 bg-white px-4 py-2.5 shadow-lg md:px-6 md:py-3 dark:border-slate-800 dark:bg-[#131822]">
+            <div className="flex min-w-0 items-center gap-2.5">
+              <span className="h-2.5 w-2.5 shrink-0 animate-pulse rounded-full bg-emerald-500" />
+              <span className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">
                 {activeWorkout.title}
               </span>
               {timer.isRunning && (
-                <span className="inline-flex items-center gap-1 rounded-md bg-blue-500/15 px-2 py-0.5 text-xs font-medium text-blue-500">
+                <span className="inline-flex shrink-0 items-center gap-1 rounded-md bg-blue-500/15 px-2 py-0.5 text-xs font-medium text-blue-500">
                   <Timer className="h-3.5 w-3.5" />
                   {formatDuration(timer.remainingSeconds)}
                 </span>
@@ -301,12 +557,42 @@ export default function App() {
             </div>
             <button
               onClick={() => setActiveNav("logger")}
-              className="rounded-lg bg-blue-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-blue-500"
+              className="shrink-0 rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-500 md:py-1.5"
             >
-              Resume Workout
+              Resume
             </button>
           </div>
         )}
+
+        {/* Mobile Bottom Tab Bar */}
+        <nav
+          aria-label="Primary Navigation"
+          className="safe-bottom flex shrink-0 items-center justify-around border-t border-slate-200 bg-white px-1 pt-1.5 md:hidden dark:border-slate-800/80 dark:bg-[#0F131C]"
+        >
+          {MOBILE_TABS.map(({ key, label, icon: Icon }) => {
+            const active = activeNav === key;
+            return (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setActiveNav(key)}
+                className={`relative flex min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-lg py-1.5 text-[11px] font-medium transition ${
+                  active
+                    ? "text-blue-600 dark:text-blue-400"
+                    : "text-slate-500 dark:text-slate-400"
+                }`}
+              >
+                <span className="relative">
+                  <Icon className="h-5 w-5" />
+                  {key === "logger" && activeWorkout && (
+                    <span className="absolute -right-1.5 -top-0.5 h-2 w-2 rounded-full bg-emerald-500" />
+                  )}
+                </span>
+                <span className="truncate">{label}</span>
+              </button>
+            );
+          })}
+        </nav>
       </div>
 
       {showPalette && (
@@ -314,7 +600,21 @@ export default function App() {
           onClose={() => setShowPalette(false)}
           onNavigate={setActiveNav}
           onStartEmptyWorkout={() => startWorkoutMut.mutate(undefined)}
-          onStartRoutine={(routineId) => startWorkoutMut.mutate(routineId)}
+          onStartRoutine={(routineId) => startWorkoutMut.mutate({ routineId })}
+          onOpenPlateCalc={() => setShowGlobalPlateCalc(true)}
+          onPreviewExercise={(ex) => setPaletteExercise(ex)}
+          onSwitchProfile={(profileId) => switchProfileMut.mutate(profileId)}
+        />
+      )}
+
+      {showGlobalPlateCalc && (
+        <PlateCalcModal onClose={() => setShowGlobalPlateCalc(false)} />
+      )}
+
+      {paletteExercise && (
+        <ExerciseFormModal
+          exercise={paletteExercise}
+          onClose={() => setPaletteExercise(null)}
         />
       )}
     </div>

@@ -324,6 +324,7 @@ pub fn routine_folder_upsert(
 pub fn routine_folder_delete(db: State<'_, Database>, id: String) -> AppResult<()> {
     db.with_conn(|conn| {
         conn.execute("DELETE FROM routine_folders WHERE id = ?1", params![id])?;
+        crate::commands::sync::record_tombstone(conn, "routine_folder", &id)?;
         Ok(())
     })
 }
@@ -419,9 +420,142 @@ pub fn routine_save(
 }
 
 #[tauri::command]
+pub fn routine_duplicate(
+    db: State<'_, Database>,
+    routine_id: String,
+) -> AppResult<RoutineDetailDto> {
+    let now = Utc::now().to_rfc3339();
+    let new_routine_id = Uuid::now_v7().to_string();
+
+    db.with_conn(|conn| {
+        let tx = conn.transaction()?;
+
+        let (folder_id, name, notes): (Option<String>, String, Option<String>) = tx
+            .query_row(
+                "SELECT folder_id, name, notes FROM routines WHERE id = ?1",
+                params![routine_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .map_err(|_| AppError::NotFound(format!("Routine {routine_id} not found")))?;
+
+        let copy_name = format!("{name} (Copy)");
+        let next_order: i64 = tx.query_row(
+            "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM routines",
+            [],
+            |r| r.get(0),
+        )?;
+
+        tx.execute(
+            "INSERT INTO routines (id, folder_id, name, notes, sort_order, is_archived, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, ?6)",
+            params![new_routine_id, folder_id, copy_name, notes, next_order, now],
+        )?;
+
+        let src_exercises: Vec<(String, String, i64, Option<String>, Option<i64>, Option<String>)> = {
+            let mut stmt = tx.prepare(
+                "SELECT id, exercise_id, sort_order, superset_id, rest_seconds, notes
+                 FROM routine_exercises WHERE routine_id = ?1 ORDER BY sort_order ASC",
+            )?;
+            let rows = stmt.query_map(params![routine_id], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            })?;
+            let mut out = Vec::new();
+            for r in rows {
+                out.push(r?);
+            }
+            out
+        };
+
+        let mut ss_remap: HashMap<String, String> = HashMap::new();
+        for (src_re_id, ex_id, sort_order, ss_id, rest_sec, ex_notes) in src_exercises {
+            let new_ss = ss_id.map(|tok| {
+                ss_remap
+                    .entry(tok)
+                    .or_insert_with(|| Uuid::now_v7().to_string())
+                    .clone()
+            });
+            let new_re_id = Uuid::now_v7().to_string();
+            tx.execute(
+                "INSERT INTO routine_exercises (id, routine_id, exercise_id, sort_order, superset_id, rest_seconds, notes)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    new_re_id,
+                    new_routine_id,
+                    ex_id,
+                    sort_order,
+                    new_ss,
+                    rest_sec,
+                    ex_notes
+                ],
+            )?;
+
+            let src_sets: Vec<(
+                i64,
+                String,
+                Option<f64>,
+                Option<i64>,
+                Option<i64>,
+                Option<i64>,
+                Option<f64>,
+                Option<f64>,
+            )> = {
+                let mut stmt = tx.prepare(
+                    "SELECT set_index, set_type, target_weight_kg, target_reps_min,
+                            target_reps_max, target_duration_s, target_distance_m, target_rpe
+                     FROM routine_sets WHERE routine_exercise_id = ?1 ORDER BY set_index ASC",
+                )?;
+                let rows = stmt.query_map(params![src_re_id], |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                        r.get(7)?,
+                    ))
+                })?;
+                let mut out = Vec::new();
+                for r in rows {
+                    out.push(r?);
+                }
+                out
+            };
+
+            for (s_idx, s_type, w, r_min, r_max, dur, dist, rpe) in src_sets {
+                let new_rs_id = Uuid::now_v7().to_string();
+                tx.execute(
+                    "INSERT INTO routine_sets
+                     (id, routine_exercise_id, set_index, set_type, target_weight_kg,
+                      target_reps_min, target_reps_max, target_duration_s, target_distance_m, target_rpe)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                    params![
+                        new_rs_id, new_re_id, s_idx, s_type, w, r_min, r_max, dur, dist, rpe
+                    ],
+                )?;
+            }
+        }
+
+        tx.commit()?;
+        Ok(())
+    })?;
+
+    routine_get(db, new_routine_id)
+}
+
+#[tauri::command]
 pub fn routine_delete(db: State<'_, Database>, id: String) -> AppResult<()> {
     db.with_conn(|conn| {
         conn.execute("DELETE FROM routines WHERE id = ?1", params![id])?;
+        crate::commands::sync::record_tombstone(conn, "routine", &id)?;
         Ok(())
     })
 }

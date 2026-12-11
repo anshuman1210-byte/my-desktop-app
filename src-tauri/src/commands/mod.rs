@@ -5,4 +5,5 @@ pub mod portability;
 pub mod profiles;
 pub mod routines;
 pub mod settings;
+pub mod sync;
 pub mod workouts;
