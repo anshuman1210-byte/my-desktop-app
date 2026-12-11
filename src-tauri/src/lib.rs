@@ -129,6 +129,7 @@ pub fn run() {
             commands::portability::export_workouts_csv,
             commands::portability::import_full_json,
             commands::portability::import_csv,
+            commands::portability::db_integrity_check,
             commands::profiles::profile_list,
             commands::profiles::profile_create,
             commands::profiles::profile_update,

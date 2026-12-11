@@ -8,12 +8,14 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, State};
 use uuid::Uuid;
 
+use crate::commands::measurements::photos_dir;
 use crate::db::Database;
 use crate::domain::pr_engine::{
     calculate_e1rm, recalculate_prs_for_exercises, resolve_bodyweight_kg,
     resolve_effective_weight_kg, round2,
 };
 use crate::error::{AppError, AppResult};
+use crate::io::crypto::{constant_time_eq, sha256_hex};
 use crate::io::settings::{AppSettings, SettingsStore};
 
 #[derive(Debug, Clone, Serialize)]
@@ -58,11 +60,13 @@ pub struct ImportSummaryDto {
 // ============================================================
 // FULL JSON ARCHIVE STRUCTURES
 // ============================================================
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct FullJsonArchive {
     schema_version: u32,
     exported_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    checksum_sha256: Option<String>,
     settings: AppSettings,
     custom_exercises: Vec<ArchiveExercise>,
     #[serde(default)]
@@ -73,7 +77,27 @@ struct FullJsonArchive {
     measurements: Vec<ArchiveMeasurement>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+fn compute_archive_checksum(archive: &FullJsonArchive) -> AppResult<String> {
+    let mut unsigned = archive.clone();
+    unsigned.checksum_sha256 = None;
+    let canonical = serde_json::to_vec(&unsigned)?;
+    Ok(sha256_hex(&canonical))
+}
+
+fn create_safety_snapshot(app: &AppHandle, db: &Database, prefix: &str) -> AppResult<String> {
+    let dir = backups_dir(app)?;
+    let stamp = Utc::now().format("%Y-%m-%d-%H%M%S").to_string();
+    let safety_name = format!("{prefix}-{stamp}.db");
+    let safety_dest = dir.join(&safety_name);
+    let safety_str = safety_dest.to_string_lossy().to_string();
+    db.with_conn(|conn| {
+        conn.execute("VACUUM INTO ?1", params![safety_str])?;
+        Ok(())
+    })?;
+    Ok(safety_name)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ArchiveMeasurementMetric {
     id: String,
@@ -83,7 +107,7 @@ struct ArchiveMeasurementMetric {
     sort_order: i64,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ArchiveExercise {
     id: String,
@@ -96,7 +120,7 @@ struct ArchiveExercise {
     secondary_muscles: Vec<String>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ArchiveRoutineFolder {
     id: String,
@@ -104,7 +128,7 @@ struct ArchiveRoutineFolder {
     sort_order: i64,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ArchiveRoutine {
     id: String,
@@ -115,7 +139,7 @@ struct ArchiveRoutine {
     exercises: Vec<ArchiveRoutineExercise>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ArchiveRoutineExercise {
     id: String,
@@ -127,7 +151,7 @@ struct ArchiveRoutineExercise {
     sets: Vec<ArchiveRoutineSet>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ArchiveRoutineSet {
     id: String,
@@ -143,7 +167,7 @@ struct ArchiveRoutineSet {
     target_rpe: Option<f64>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ArchiveWorkout {
     id: String,
@@ -159,7 +183,7 @@ struct ArchiveWorkout {
     exercises: Vec<ArchiveWorkoutExercise>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ArchiveWorkoutExercise {
     id: String,
@@ -171,7 +195,7 @@ struct ArchiveWorkoutExercise {
     sets: Vec<ArchiveWorkoutSet>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ArchiveWorkoutSet {
     id: String,
@@ -188,7 +212,7 @@ struct ArchiveWorkoutSet {
     is_completed: bool,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ArchiveMeasurement {
     id: String,
@@ -282,14 +306,7 @@ pub fn backup_restore_sqlite(
     }
 
     // Create a safety snapshot before replacing the active database
-    let stamp = Utc::now().format("%Y-%m-%d-%H%M%S").to_string();
-    let safety_name = format!("pre-restore-{stamp}.db");
-    let safety_dest = dir.join(&safety_name);
-    let safety_str = safety_dest.to_string_lossy().to_string();
-    db.with_conn(|conn| {
-        conn.execute("VACUUM INTO ?1", params![safety_str])?;
-        Ok(())
-    })?;
+    let safety_name = create_safety_snapshot(&app, &db, "pre-restore")?;
 
     db.restore_from(&source)?;
     Ok(safety_name)
@@ -569,9 +586,10 @@ pub fn export_full_json(
             }
         }
 
-        Ok(FullJsonArchive {
+        let mut archive = FullJsonArchive {
             schema_version: 1,
             exported_at: now_iso,
+            checksum_sha256: None,
             settings,
             custom_exercises,
             custom_measurement_metrics,
@@ -579,7 +597,9 @@ pub fn export_full_json(
             routines,
             workouts,
             measurements,
-        })
+        };
+        archive.checksum_sha256 = Some(compute_archive_checksum(&archive)?);
+        Ok(archive)
     })?;
 
     let json_content = serde_json::to_string_pretty(&archive)?;
@@ -726,9 +746,11 @@ pub fn export_workouts_csv(
 
 #[tauri::command]
 pub fn import_full_json(
+    app: AppHandle,
     db: State<'_, Database>,
     json_content: String,
 ) -> AppResult<ImportSummaryDto> {
+    let _ = create_safety_snapshot(&app, &db, "pre-import-json");
     db.with_conn(|conn| import_full_json_into_conn(conn, &json_content))
 }
 
@@ -737,6 +759,15 @@ fn import_full_json_into_conn(
     json_content: &str,
 ) -> AppResult<ImportSummaryDto> {
     let archive: FullJsonArchive = serde_json::from_str(json_content)?;
+    if let Some(ref declared) = archive.checksum_sha256 {
+        let computed = compute_archive_checksum(&archive)?;
+        if !constant_time_eq(declared.trim().to_ascii_lowercase().as_bytes(), computed.as_bytes()) {
+            return Err(AppError::Validation(
+                "JSON backup failed SHA-256 integrity verification (file may be corrupted or modified)."
+                    .to_string(),
+            ));
+        }
+    }
     let now = Utc::now().to_rfc3339();
 
     let tx = conn.transaction()?;
@@ -953,6 +984,7 @@ fn import_full_json_into_conn(
 // ============================================================
 #[tauri::command]
 pub fn import_csv(
+    app: AppHandle,
     db: State<'_, Database>,
     settings_store: State<'_, SettingsStore>,
     format: String,
@@ -960,6 +992,7 @@ pub fn import_csv(
     weight_unit: Option<String>,
 ) -> AppResult<ImportSummaryDto> {
     let settings = settings_store.get()?;
+    let _ = create_safety_snapshot(&app, &db, "pre-import-csv");
     db.with_conn(|conn| {
         import_csv_into_conn(
             conn,
@@ -1477,6 +1510,7 @@ Date,Workout Name,Duration,Exercise Name,Set Order,Weight,Reps,Distance,Seconds,
         let archive = FullJsonArchive {
             schema_version: 1,
             exported_at: "2026-12-10T00:00:00Z".to_string(),
+            checksum_sha256: None,
             settings: AppSettings::default(),
             custom_exercises: vec![],
             custom_measurement_metrics: vec![ArchiveMeasurementMetric {
@@ -1523,4 +1557,262 @@ title,start_time,end_time,description,exercise_title,superset_id,exercise_notes,
         assert!(csv_out.contains("Bench Press (Barbell)"));
         assert!(csv_out.contains(",100,220.46,5,"));
     }
+
+    #[test]
+    fn rejects_tampered_json_backup_checksum() {
+        let db = Database::open_in_memory().expect("db init");
+        let mut archive = FullJsonArchive {
+            schema_version: 1,
+            exported_at: "2026-12-10T00:00:00Z".to_string(),
+            checksum_sha256: None,
+            settings: AppSettings::default(),
+            custom_exercises: vec![],
+            custom_measurement_metrics: vec![],
+            routine_folders: vec![],
+            routines: vec![],
+            workouts: vec![],
+            measurements: vec![],
+        };
+        archive.checksum_sha256 = Some(compute_archive_checksum(&archive).unwrap());
+        let valid_json = serde_json::to_string(&archive).unwrap();
+        assert!(db.with_conn(|conn| import_full_json_into_conn(conn, &valid_json)).is_ok());
+
+        // Tamper with exported_at after signing
+        let tampered_json = valid_json.replace("2026-12-10T00:00:00Z", "2026-12-11T00:00:00Z");
+        let err = db.with_conn(|conn| import_full_json_into_conn(conn, &tampered_json));
+        assert!(err.is_err());
+    }
+
+    #[test]
+    fn integrity_check_detects_and_repairs_drifted_workout_totals() {
+        let db = Database::open_in_memory().expect("db init");
+        let csv_in = "\
+title,start_time,end_time,description,exercise_title,superset_id,exercise_notes,set_index,set_type,weight_kg,reps,distance_km,duration_seconds,rpe
+Push Day,\"10 Dec 2026, 09:00\",\"10 Dec 2026, 10:00\",,Bench Press (Barbell),,,0,normal,100,5,,,8.5
+";
+        db.with_conn(|conn| import_csv_into_conn(conn, "hevy", csv_in, "epley", None))
+            .expect("import");
+
+        // Deliberately corrupt stored summary volume
+        db.with_conn(|conn| {
+            conn.execute("UPDATE workouts SET total_volume_kg = 99999.0", [])?;
+            Ok(())
+        })
+        .expect("corrupt");
+
+        let report_before = db
+            .with_conn(|conn| run_integrity_check_on_conn(conn, None, false))
+            .expect("check");
+        assert!(report_before.sqlite_integrity_ok);
+        assert_eq!(report_before.foreign_key_violations, 0);
+        assert_eq!(report_before.mismatched_workout_totals, 1);
+
+        let report_after = db
+            .with_conn(|conn| run_integrity_check_on_conn(conn, None, true))
+            .expect("repair");
+        assert_eq!(report_after.repaired_workouts, 1);
+        assert_eq!(report_after.mismatched_workout_totals, 0);
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IntegrityReportDto {
+    pub sqlite_integrity_ok: bool,
+    pub sqlite_integrity_details: Vec<String>,
+    pub foreign_key_violations: usize,
+    pub mismatched_workout_totals: usize,
+    pub missing_photo_files: usize,
+    pub orphaned_photo_files: usize,
+    pub repaired_workouts: usize,
+    pub recalculated_pr_exercises: usize,
+    pub cleaned_orphan_files: usize,
+    pub vacuumed: bool,
+    pub checked_at: String,
+}
+
+#[tauri::command]
+pub fn db_integrity_check(
+    app: AppHandle,
+    db: State<'_, Database>,
+    repair: Option<bool>,
+) -> AppResult<IntegrityReportDto> {
+    let should_repair = repair.unwrap_or(false);
+    let photo_root = photos_dir(&app).ok();
+    db.with_conn(|conn| run_integrity_check_on_conn(conn, photo_root.as_deref(), should_repair))
+}
+
+fn run_integrity_check_on_conn(
+    conn: &mut Connection,
+    photo_root: Option<&std::path::Path>,
+    repair: bool,
+) -> AppResult<IntegrityReportDto> {
+    // 1. SQLite B-tree & page integrity
+    let sqlite_integrity_details: Vec<String> = {
+        let mut stmt = conn.prepare("PRAGMA integrity_check(20)")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        out
+    };
+    let sqlite_integrity_ok = sqlite_integrity_details.len() == 1
+        && sqlite_integrity_details[0].eq_ignore_ascii_case("ok");
+
+    // 2. Foreign key violations
+    let foreign_key_violations: usize = {
+        let mut stmt = conn.prepare("PRAGMA foreign_key_check")?;
+        let rows = stmt.query_map([], |_r| Ok(()))?;
+        rows.count()
+    };
+
+    // 3. Reconcile completed workout summary totals against live workout_sets
+    let drifted: Vec<(String, f64, i64, i64)> = {
+        let mut stmt = conn.prepare(
+            "SELECT w.id,
+                    w.total_volume_kg,
+                    w.total_working_sets,
+                    w.total_reps,
+                    COALESCE((
+                        SELECT SUM(CASE WHEN ws.set_type != 'warmup' THEN COALESCE(ws.set_volume_kg, 0) ELSE 0 END)
+                        FROM workout_sets ws
+                        JOIN workout_exercises we ON ws.workout_exercise_id = we.id
+                        WHERE we.workout_id = w.id AND ws.is_completed = 1
+                    ), 0.0) AS calc_vol,
+                    COALESCE((
+                        SELECT SUM(CASE WHEN ws.set_type != 'warmup' THEN 1 ELSE 0 END)
+                        FROM workout_sets ws
+                        JOIN workout_exercises we ON ws.workout_exercise_id = we.id
+                        WHERE we.workout_id = w.id AND ws.is_completed = 1
+                    ), 0) AS calc_sets,
+                    COALESCE((
+                        SELECT SUM(CASE WHEN ws.set_type != 'warmup' THEN COALESCE(ws.reps, 0) ELSE 0 END)
+                        FROM workout_sets ws
+                        JOIN workout_exercises we ON ws.workout_exercise_id = we.id
+                        WHERE we.workout_id = w.id AND ws.is_completed = 1
+                    ), 0) AS calc_reps
+             FROM workouts w
+             WHERE w.status = 'completed'",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            let id: String = r.get(0)?;
+            let stored_vol: f64 = r.get(1)?;
+            let stored_sets: i64 = r.get(2)?;
+            let stored_reps: i64 = r.get(3)?;
+            let calc_vol: f64 = round2(r.get(4)?);
+            let calc_sets: i64 = r.get(5)?;
+            let calc_reps: i64 = r.get(6)?;
+            Ok((id, stored_vol, stored_sets, stored_reps, calc_vol, calc_sets, calc_reps))
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            let (id, sv, ss, sr, cv, cs, cr) = r?;
+            if (sv - cv).abs() > 0.05 || ss != cs || sr != cr {
+                out.push((id, cv, cs, cr));
+            }
+        }
+        out
+    };
+
+    let mut mismatched_workout_totals = drifted.len();
+    let mut repaired_workouts = 0usize;
+    let mut recalculated_pr_exercises = 0usize;
+
+    if repair && !drifted.is_empty() {
+        let now = Utc::now().to_rfc3339();
+        let tx = conn.transaction()?;
+        let mut affected: HashSet<String> = HashSet::new();
+        for (wk_id, cv, cs, cr) in &drifted {
+            tx.execute(
+                "UPDATE workouts
+                 SET total_volume_kg = ?1, total_working_sets = ?2, total_reps = ?3, updated_at = ?4
+                 WHERE id = ?5",
+                params![cv, cs, cr, now, wk_id],
+            )?;
+            repaired_workouts += 1;
+
+            let mut ex_stmt = tx.prepare(
+                "SELECT DISTINCT exercise_id FROM workout_exercises WHERE workout_id = ?1",
+            )?;
+            let ex_rows = ex_stmt.query_map(params![wk_id], |r| r.get::<_, String>(0))?;
+            for ex in ex_rows {
+                affected.insert(ex?);
+            }
+        }
+        if !affected.is_empty() {
+            recalculate_prs_for_exercises(&tx, &affected)?;
+            recalculated_pr_exercises = affected.len();
+        }
+        tx.commit()?;
+        mismatched_workout_totals = 0;
+    }
+
+    // 4. Progress photo file consistency
+    let mut missing_photo_files = 0usize;
+    let mut orphaned_photo_files = 0usize;
+    let mut cleaned_orphan_files = 0usize;
+
+    if let Some(root) = photo_root {
+        let mut referenced: HashSet<String> = HashSet::new();
+        {
+            let mut stmt = conn.prepare("SELECT rel_path, thumb_rel_path FROM progress_photos")?;
+            let rows = stmt.query_map([], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })?;
+            for r in rows {
+                let (rel, thumb) = r?;
+                if !root.join(&rel).is_file() {
+                    missing_photo_files += 1;
+                }
+                referenced.insert(rel);
+                referenced.insert(thumb);
+            }
+        }
+
+        let scan_dirs = [("", root.to_path_buf()), ("thumbs/", root.join("thumbs"))];
+        for (prefix, dir) in scan_dirs {
+            if let Ok(entries) = fs::read_dir(&dir) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if !path.is_file() {
+                        continue;
+                    }
+                    let fname = entry.file_name().to_string_lossy().to_string();
+                    let rel_key = format!("{prefix}{fname}");
+                    if !referenced.contains(&rel_key) {
+                        if repair {
+                            if fs::remove_file(&path).is_ok() {
+                                cleaned_orphan_files += 1;
+                            } else {
+                                orphaned_photo_files += 1;
+                            }
+                        } else {
+                            orphaned_photo_files += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut vacuumed = false;
+    if repair {
+        let _ = conn.execute_batch("PRAGMA optimize; VACUUM;");
+        vacuumed = true;
+    }
+
+    Ok(IntegrityReportDto {
+        sqlite_integrity_ok,
+        sqlite_integrity_details,
+        foreign_key_violations,
+        mismatched_workout_totals,
+        missing_photo_files,
+        orphaned_photo_files,
+        repaired_workouts,
+        recalculated_pr_exercises,
+        cleaned_orphan_files,
+        vacuumed,
+        checked_at: Utc::now().to_rfc3339(),
+    })
 }

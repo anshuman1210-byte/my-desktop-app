@@ -9,12 +9,19 @@ import {
   HardDrive,
   Moon,
   RotateCcw,
+  ShieldCheck,
   Sun,
   Timer,
   Upload,
   Volume2,
 } from "lucide-react";
-import { AppSettings, BootstrapInfo, ipc, TimerSoundPreset } from "../../lib/ipc";
+import {
+  AppSettings,
+  BootstrapInfo,
+  IntegrityReport,
+  ipc,
+  TimerSoundPreset,
+} from "../../lib/ipc";
 import { downloadOrShareTextFile, extractErrorMessage } from "../../lib/units";
 import { useSettingsStore } from "../../stores/useSettingsStore";
 import { useSyncStore } from "../../stores/useSyncStore";
@@ -30,6 +37,7 @@ export function SettingsView({ bootstrap }: { bootstrap?: BootstrapInfo }) {
   const [csvFormat, setCsvFormat] = useState<"hevy" | "strong">("hevy");
   const [strongWeightUnit, setStrongWeightUnit] = useState<"kg" | "lb">("kg");
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [integrityReport, setIntegrityReport] = useState<IntegrityReport | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [restoringBackupName, setRestoringBackupName] = useState<string | null>(null);
   const [platesDraft, setPlatesDraft] = useState("");
@@ -184,6 +192,32 @@ export function SettingsView({ bootstrap }: { bootstrap?: BootstrapInfo }) {
     onError: (err) => {
       setStatusMessage(null);
       setErrorMessage(extractErrorMessage(err, "Failed to import JSON backup"));
+    },
+  });
+
+  const integrityMut = useMutation({
+    mutationFn: (repair: boolean) => ipc.runDbIntegrityCheck(repair),
+    onSuccess: (report, repair) => {
+      setIntegrityReport(report);
+      setErrorMessage(null);
+      if (repair) {
+        invalidateAllData();
+        setStatusMessage(
+          `Integrity check & repair complete (repaired ${report.repairedWorkouts} workouts, cleaned ${report.cleanedOrphanFiles} orphan files, optimized SQLite).`,
+        );
+      } else {
+        setStatusMessage(
+          report.sqliteIntegrityOk &&
+            report.foreignKeyViolations === 0 &&
+            report.mismatchedWorkoutTotals === 0
+            ? "Database integrity check passed — all tables and totals are healthy."
+            : "Database integrity check finished — review flagged items below or click Repair & Vacuum.",
+        );
+      }
+    },
+    onError: (err) => {
+      setStatusMessage(null);
+      setErrorMessage(extractErrorMessage(err, "Database integrity check failed"));
     },
   });
 
@@ -896,14 +930,93 @@ export function SettingsView({ bootstrap }: { bootstrap?: BootstrapInfo }) {
         )}
       </section>
 
-      {/* Local Storage Diagnostics */}
+      {/* Local Storage Diagnostics & Data Integrity */}
       <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800/80 dark:bg-[#131822]">
-        <div className="flex items-center gap-2">
-          <DbIcon className="h-4 w-4 text-emerald-500" />
-          <h2 className="text-sm font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-            Local SQLite Storage ($0 Server Cost)
-          </h2>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <ShieldCheck className="h-4 w-4 text-emerald-500" />
+            <h2 className="text-sm font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              Local SQLite Storage &amp; Integrity
+            </h2>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={integrityMut.isPending}
+              onClick={() => integrityMut.mutate(false)}
+              className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 hover:border-blue-500/60 hover:text-blue-500 disabled:opacity-50 dark:border-slate-700 dark:text-slate-200"
+            >
+              {integrityMut.isPending ? "Checking..." : "Run Integrity Check"}
+            </button>
+            <button
+              type="button"
+              disabled={integrityMut.isPending}
+              onClick={() => integrityMut.mutate(true)}
+              className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+            >
+              Repair &amp; Vacuum
+            </button>
+          </div>
         </div>
+
+        {integrityReport && (
+          <div className="mt-3 grid grid-cols-2 gap-2 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs sm:grid-cols-4 dark:border-slate-800 dark:bg-[#0B0E14]">
+            <div>
+              <div className="text-[10px] uppercase text-slate-500">SQLite B-Tree</div>
+              <div
+                className={`mt-0.5 font-semibold ${
+                  integrityReport.sqliteIntegrityOk ? "text-emerald-500" : "text-rose-500"
+                }`}
+              >
+                {integrityReport.sqliteIntegrityOk ? "Healthy (OK)" : "Issue Detected"}
+              </div>
+            </div>
+            <div>
+              <div className="text-[10px] uppercase text-slate-500">Foreign Keys</div>
+              <div
+                className={`mt-0.5 font-semibold ${
+                  integrityReport.foreignKeyViolations === 0
+                    ? "text-emerald-500"
+                    : "text-rose-500"
+                }`}
+              >
+                {integrityReport.foreignKeyViolations === 0
+                  ? "0 violations"
+                  : `${integrityReport.foreignKeyViolations} violation(s)`}
+              </div>
+            </div>
+            <div>
+              <div className="text-[10px] uppercase text-slate-500">Workout Totals</div>
+              <div
+                className={`mt-0.5 font-semibold ${
+                  integrityReport.mismatchedWorkoutTotals === 0
+                    ? "text-emerald-500"
+                    : "text-amber-500"
+                }`}
+              >
+                {integrityReport.mismatchedWorkoutTotals === 0
+                  ? "All synced"
+                  : `${integrityReport.mismatchedWorkoutTotals} drifted`}
+              </div>
+            </div>
+            <div>
+              <div className="text-[10px] uppercase text-slate-500">Photo Files</div>
+              <div
+                className={`mt-0.5 font-semibold ${
+                  integrityReport.missingPhotoFiles === 0 &&
+                  integrityReport.orphanedPhotoFiles === 0
+                    ? "text-emerald-500"
+                    : "text-amber-500"
+                }`}
+              >
+                {integrityReport.missingPhotoFiles === 0 &&
+                integrityReport.orphanedPhotoFiles === 0
+                  ? "Clean"
+                  : `${integrityReport.missingPhotoFiles} missing · ${integrityReport.orphanedPhotoFiles} orphan`}
+              </div>
+            </div>
+          </div>
+        )}
         {bootstrap ? (
           <div className="mt-3 space-y-2 text-xs text-slate-600 dark:text-slate-300">
             <p className="break-all font-mono text-[11px] text-slate-500 dark:text-slate-400">
