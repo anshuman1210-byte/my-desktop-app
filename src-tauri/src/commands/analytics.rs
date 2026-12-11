@@ -573,3 +573,145 @@ pub fn analytics_pr_ledger(
         Ok(items)
     })
 }
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MuscleRecoveryDto {
+    pub muscle_id: String,
+    pub muscle_name: String,
+    pub region: String,
+    pub last_trained_at: Option<String>,
+    pub hours_since_trained: Option<f64>,
+    pub recent_sets_72h: f64,
+    pub recovery_pct: u32,
+    pub status: String, // "fresh" | "recovering" | "fatigued"
+}
+
+#[tauri::command]
+pub fn analytics_muscle_recovery(
+    db: State<'_, Database>,
+    settings_store: State<'_, SettingsStore>,
+) -> AppResult<Vec<MuscleRecoveryDto>> {
+    let settings = settings_store.get()?;
+    let sec_factor = settings.analytics.secondary_muscle_factor;
+    let now = Utc::now();
+    let cutoff_72h = (now - Duration::hours(72)).to_rfc3339();
+
+    db.with_conn(|conn| {
+        let mut muscles: Vec<(String, String, String)> = Vec::new();
+        {
+            let mut stmt = conn.prepare(
+                "SELECT id, name, region FROM muscle_groups
+                 WHERE region != 'cardio'
+                 ORDER BY region ASC, name ASC",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })?;
+            for r in rows {
+                muscles.push(r?);
+            }
+        }
+
+        // Last trained timestamp per muscle group
+        let mut last_trained_map: HashMap<String, String> = HashMap::new();
+        {
+            let mut stmt = conn.prepare(
+                "SELECT em.muscle_group_id, MAX(COALESCE(w.ended_at, w.started_at))
+                 FROM workout_sets ws
+                 JOIN workout_exercises we ON ws.workout_exercise_id = we.id
+                 JOIN workouts w ON we.workout_id = w.id
+                 JOIN exercise_muscles em ON we.exercise_id = em.exercise_id
+                 WHERE w.status = 'completed'
+                   AND ws.is_completed = 1
+                   AND ws.set_type != 'warmup'
+                 GROUP BY em.muscle_group_id",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })?;
+            for r in rows {
+                let (mg_id, ts) = r?;
+                last_trained_map.insert(mg_id, ts);
+            }
+        }
+
+        // Fractional effective sets over the last 72 hours per muscle group
+        let mut sets_72h_map: HashMap<String, f64> = HashMap::new();
+        {
+            let mut stmt = conn.prepare(
+                "SELECT em.muscle_group_id,
+                        SUM(CASE WHEN em.role = 'primary' THEN 1.0 ELSE ?1 END)
+                 FROM workout_sets ws
+                 JOIN workout_exercises we ON ws.workout_exercise_id = we.id
+                 JOIN workouts w ON we.workout_id = w.id
+                 JOIN exercise_muscles em ON we.exercise_id = em.exercise_id
+                 WHERE w.status = 'completed'
+                   AND ws.is_completed = 1
+                   AND ws.set_type != 'warmup'
+                   AND COALESCE(w.ended_at, w.started_at) >= ?2
+                 GROUP BY em.muscle_group_id",
+            )?;
+            let rows = stmt.query_map(params![sec_factor, cutoff_72h], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?))
+            })?;
+            for r in rows {
+                let (mg_id, sets) = r?;
+                sets_72h_map.insert(mg_id, sets);
+            }
+        }
+
+        let mut results: Vec<MuscleRecoveryDto> = Vec::with_capacity(muscles.len());
+        for (muscle_id, muscle_name, region) in muscles {
+            let last_trained_at = last_trained_map.get(&muscle_id).cloned();
+            let recent_sets_72h = round2(sets_72h_map.get(&muscle_id).copied().unwrap_or(0.0));
+            let hours_since_trained = last_trained_at.as_deref().and_then(|ts| {
+                DateTime::parse_from_rfc3339(ts)
+                    .ok()
+                    .map(|dt| ((now.timestamp() - dt.timestamp()).max(0) as f64) / 3600.0)
+                    .map(|h| (h * 10.0).round() / 10.0)
+            });
+
+            let recovery_pct: u32 = match hours_since_trained {
+                None => 100,
+                Some(hours) => {
+                    let target_hours = (36.0 + recent_sets_72h * 4.5).clamp(36.0, 96.0);
+                    ((hours / target_hours) * 100.0).clamp(0.0, 100.0).round() as u32
+                }
+            };
+
+            let status = if recovery_pct >= 85 {
+                "fresh"
+            } else if recovery_pct >= 45 {
+                "recovering"
+            } else {
+                "fatigued"
+            }
+            .to_string();
+
+            results.push(MuscleRecoveryDto {
+                muscle_id,
+                muscle_name,
+                region,
+                last_trained_at,
+                hours_since_trained,
+                recent_sets_72h,
+                recovery_pct,
+                status,
+            });
+        }
+
+        // Show most fatigued first so the athlete immediately sees recovery bottlenecks
+        results.sort_by(|a, b| {
+            a.recovery_pct
+                .cmp(&b.recovery_pct)
+                .then_with(|| a.muscle_name.cmp(&b.muscle_name))
+        });
+
+        Ok(results)
+    })
+}

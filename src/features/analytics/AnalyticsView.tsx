@@ -11,7 +11,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { Download, Flame, Search, TrendingUp, Trophy } from "lucide-react";
+import { Activity, Download, Flame, Search, TrendingUp, Trophy } from "lucide-react";
 import { ipc } from "../../lib/ipc";
 import {
   downloadOrShareTextFile,
@@ -65,6 +65,11 @@ export function AnalyticsView() {
   const muscleQuery = useQuery({
     queryKey: ["analyticsMuscles", days],
     queryFn: () => ipc.getMuscleVolume(days),
+  });
+
+  const recoveryQuery = useQuery({
+    queryKey: ["analyticsRecovery"],
+    queryFn: ipc.getMuscleRecovery,
   });
 
   const exercisesQuery = useQuery({
@@ -386,6 +391,91 @@ export function AnalyticsView() {
           </p>
         </section>
       </div>
+
+      {/* Muscle Recovery & Readiness */}
+      <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800/80 dark:bg-[#131822]">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
+              <Activity className="h-4 w-4 text-emerald-500" />
+              Muscle Recovery &amp; Readiness
+            </h2>
+            <p className="text-xs text-slate-500">
+              Estimated recovery based on hours since last trained and your 72-hour effective set load.
+            </p>
+          </div>
+          <div className="flex items-center gap-3 text-[11px] text-slate-500">
+            <span className="inline-flex items-center gap-1">
+              <span className="h-2 w-2 rounded-full bg-emerald-500" /> Fresh (85%+)
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <span className="h-2 w-2 rounded-full bg-amber-500" /> Recovering
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <span className="h-2 w-2 rounded-full bg-rose-500" /> Fatigued
+            </span>
+          </div>
+        </div>
+
+        {(recoveryQuery.data ?? []).every((m) => m.lastTrainedAt === null) ? (
+          <div className="mt-4">
+            <EmptyChartState message="Complete a workout to track muscle recovery and readiness." />
+          </div>
+        ) : (
+          <div className="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+            {(recoveryQuery.data ?? [])
+              .filter((m) => m.lastTrainedAt !== null || m.recentSets72h > 0)
+              .map((m) => {
+                const barCls =
+                  m.status === "fresh"
+                    ? "bg-emerald-500"
+                    : m.status === "recovering"
+                      ? "bg-amber-500"
+                      : "bg-rose-500";
+                const badgeCls =
+                  m.status === "fresh"
+                    ? "bg-emerald-500/15 text-emerald-500"
+                    : m.status === "recovering"
+                      ? "bg-amber-500/15 text-amber-500"
+                      : "bg-rose-500/15 text-rose-500";
+                const agoLabel =
+                  m.hoursSinceTrained === null
+                    ? "Not logged"
+                    : m.hoursSinceTrained < 24
+                      ? `${Math.round(m.hoursSinceTrained)}h ago`
+                      : `${(m.hoursSinceTrained / 24).toFixed(1)}d ago`;
+
+                return (
+                  <div
+                    key={m.muscleId}
+                    className="rounded-lg border border-slate-200/80 bg-slate-50 p-3 dark:border-slate-800 dark:bg-[#0B0E14]"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="truncate text-xs font-semibold text-slate-800 dark:text-slate-100">
+                        {m.muscleName}
+                      </span>
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-semibold capitalize ${badgeCls}`}
+                      >
+                        {m.recoveryPct}% · {m.status}
+                      </span>
+                    </div>
+                    <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
+                      <div
+                        className={`h-full rounded-full ${barCls}`}
+                        style={{ width: `${m.recoveryPct}%` }}
+                      />
+                    </div>
+                    <div className="mt-1.5 flex items-center justify-between text-[11px] text-slate-500">
+                      <span>Last hit: {agoLabel}</span>
+                      <span>{m.recentSets72h} sets / 72h</span>
+                    </div>
+                  </div>
+                );
+              })}
+          </div>
+        )}
+      </section>
 
       {/* Muscle Distribution Heatmap + Breakdown */}
       <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800/80 dark:bg-[#131822]">

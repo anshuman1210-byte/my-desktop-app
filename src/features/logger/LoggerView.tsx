@@ -125,6 +125,12 @@ export function LoggerView() {
     queryFn: ipc.listRoutineTree,
   });
 
+  const recoveryQuery = useQuery({
+    queryKey: ["analyticsRecovery"],
+    queryFn: ipc.getMuscleRecovery,
+    enabled: !activeQuery.data,
+  });
+
   useEffect(() => {
     if (!activeQuery.data) return;
     const id = window.setInterval(() => setNowMs(Date.now()), 1000);
@@ -135,6 +141,7 @@ export function LoggerView() {
     queryClient.invalidateQueries({ queryKey: ["activeWorkout"] });
     queryClient.invalidateQueries({ queryKey: ["workoutHistory"] });
     queryClient.invalidateQueries({ queryKey: ["routines"] });
+    queryClient.invalidateQueries({ queryKey: ["analyticsRecovery"] });
     queryClient.invalidateQueries({ queryKey: ["bootstrap"] });
   };
 
@@ -354,6 +361,49 @@ export function LoggerView() {
             Start Empty Workout
           </button>
         </div>
+
+        {/* Fresh Muscles Readiness Strip */}
+        {(() => {
+          const trained = (recoveryQuery.data ?? []).filter(
+            (m) => m.lastTrainedAt !== null,
+          );
+          if (trained.length === 0) return null;
+          const fresh = trained.filter((m) => m.status === "fresh").slice(0, 6);
+          const fatigued = trained.filter((m) => m.status === "fatigued").slice(0, 4);
+          if (fresh.length === 0 && fatigued.length === 0) return null;
+          return (
+            <section className="rounded-xl border border-slate-200 bg-white px-4 py-3 dark:border-slate-800/80 dark:bg-[#131822]">
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                {fresh.length > 0 && (
+                  <>
+                    <span className="font-semibold text-emerald-500">Fresh today:</span>
+                    {fresh.map((m) => (
+                      <span
+                        key={m.muscleId}
+                        className="rounded-full bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-600 dark:text-emerald-400"
+                      >
+                        {m.muscleName}
+                      </span>
+                    ))}
+                  </>
+                )}
+                {fatigued.length > 0 && (
+                  <>
+                    <span className="ml-1 font-semibold text-rose-500">Recovering:</span>
+                    {fatigued.map((m) => (
+                      <span
+                        key={m.muscleId}
+                        className="rounded-full bg-rose-500/10 px-2 py-0.5 text-[11px] font-medium text-rose-500"
+                      >
+                        {m.muscleName} ({m.recoveryPct}%)
+                      </span>
+                    ))}
+                  </>
+                )}
+              </div>
+            </section>
+          );
+        })()}
 
         {/* Quick-Launch Routines */}
         {(routinesQuery.data?.routines.length ?? 0) > 0 && (

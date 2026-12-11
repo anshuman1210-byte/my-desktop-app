@@ -474,6 +474,7 @@ export const ipc = {
       currentOnly: params?.currentOnly ?? true,
       limit: params?.limit ?? 100,
     }),
+  getMuscleRecovery: () => invoke<MuscleRecovery[]>("analytics_muscle_recovery"),
 
   // Measurements & Photos
   listMeasurementMetrics: () =>
@@ -798,6 +799,17 @@ export interface MuscleVolume {
   primarySets: number;
   secondarySets: number;
   totalVolumeKg: number;
+}
+
+export interface MuscleRecovery {
+  muscleId: string;
+  muscleName: string;
+  region: string;
+  lastTrainedAt: string | null;
+  hoursSinceTrained: number | null;
+  recentSets72h: number;
+  recoveryPct: number;
+  status: "fresh" | "recovering" | "fatigued";
 }
 
 export interface ExerciseProgressPoint {

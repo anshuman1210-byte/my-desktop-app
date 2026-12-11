@@ -104,6 +104,7 @@ pub fn run() {
             commands::analytics::analytics_exercise_progress,
             commands::analytics::analytics_logged_exercises,
             commands::analytics::analytics_pr_ledger,
+            commands::analytics::analytics_muscle_recovery,
             commands::measurements::measurement_list_metrics,
             commands::measurements::measurement_create_metric,
             commands::measurements::measurement_delete_metric,
