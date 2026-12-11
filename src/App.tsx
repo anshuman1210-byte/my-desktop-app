@@ -387,7 +387,7 @@ export default function App() {
       {/* Main Content + Mobile Top/Bottom Bars + Persistent Mini-Bar */}
       <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
         {/* Mobile Top Bar */}
-        <header className="safe-top flex shrink-0 items-center justify-between border-b border-slate-200 bg-white px-4 py-2.5 md:hidden dark:border-slate-800/80 dark:bg-[#0F131C]">
+        <header className="safe-top flex shrink-0 items-center justify-between border-b border-slate-200 bg-white px-4 pb-2.5 md:hidden dark:border-slate-800/80 dark:bg-[#0F131C]">
           <div className="flex items-center gap-2">
             <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-blue-600 text-white shadow-sm">
               <Activity className="h-3.5 w-3.5" />
@@ -428,22 +428,25 @@ export default function App() {
               type="button"
               onClick={() => setActiveNav("profile")}
               aria-label="Profile"
-              className={`flex h-9 w-9 items-center justify-center rounded-lg border transition ${
+              className={`flex h-9 items-center gap-1.5 rounded-lg border px-2 transition ${
                 activeNav === "profile"
-                  ? "border-blue-500 ring-2 ring-blue-500/20"
-                  : "border-slate-200 dark:border-slate-800"
+                  ? "border-blue-500 bg-blue-600/10 text-blue-500 ring-2 ring-blue-500/20"
+                  : "border-slate-200 bg-slate-50 text-slate-700 dark:border-slate-800 dark:bg-[#0B0E14] dark:text-slate-200"
               }`}
             >
               {activeProfile ? (
                 <span
-                  className="flex h-6 w-6 items-center justify-center rounded-md text-[10px] font-bold text-white"
+                  className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-[9px] font-bold text-white"
                   style={{ backgroundColor: activeProfile.avatarColor }}
                 >
                   {initialsFor(activeProfile.name)}
                 </span>
               ) : (
-                <User className="h-4 w-4 text-slate-600 dark:text-slate-300" />
+                <User className="h-4 w-4" />
               )}
+              <span className="max-w-[72px] truncate text-xs font-semibold">
+                {activeProfile?.name ?? "Profile"}
+              </span>
             </button>
             <button
               type="button"
@@ -508,7 +511,7 @@ export default function App() {
         {/* Mobile Bottom Tab Bar */}
         <nav
           aria-label="Primary Navigation"
-          className="safe-bottom flex shrink-0 items-center justify-around border-t border-slate-200 bg-white px-1 pt-1.5 pb-1.5 md:hidden dark:border-slate-800/80 dark:bg-[#0F131C]"
+          className="safe-bottom flex shrink-0 items-center justify-around border-t border-slate-200 bg-white px-1 pt-1.5 md:hidden dark:border-slate-800/80 dark:bg-[#0F131C]"
         >
           {MOBILE_TABS.map(({ key, label, icon: Icon }) => {
             const active = activeNav === key;

@@ -12,14 +12,6 @@
     -webkit-tap-highlight-color: transparent;
   }
 
-  /* Safe-area helpers for iOS notch / Dynamic Island / home indicator */
-  .safe-top {
-    padding-top: env(safe-area-inset-top, 0px);
-  }
-  .safe-bottom {
-    padding-bottom: env(safe-area-inset-bottom, 0px);
-  }
-
   ::-webkit-scrollbar {
     width: 8px;
     height: 8px;
@@ -37,4 +29,13 @@
   ::-webkit-scrollbar-thumb:hover {
     background: rgba(148, 163, 184, 0.45);
   }
+}
+
+/* Safe-area helpers outside @layer base so Tailwind utilities cannot override them */
+.safe-top {
+  padding-top: calc(env(safe-area-inset-top, 0px) + 0.625rem);
+}
+
+.safe-bottom {
+  padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 0.5rem);
 }
