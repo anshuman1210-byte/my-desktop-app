@@ -263,9 +263,10 @@ mod tests {
     #[test]
     fn validates_supabase_url_strictly() {
         assert!(validate_supabase_url("").is_ok());
-        assert!(validate_supabase_url("https://foawydhntqpaybdxizfc.supabase.co").is_ok());
+        assert!(validate_supabase_url("https://example-project.supabase.co").is_ok());
         assert!(validate_supabase_url("https://demo-123.supabase.co/").is_ok());
-        assert!(validate_supabase_url("http://foawydhntqpaybdxizfc.supabase.co").is_err());
+        assert!(validate_supabase_url("https://demo-123.supabase.in").is_ok());
+        assert!(validate_supabase_url("http://example-project.supabase.co").is_err());
         assert!(validate_supabase_url("https://evil.example.com").is_err());
         assert!(validate_supabase_url("https://user@abc.supabase.co").is_err());
         assert!(validate_supabase_url("https://abc.supabase.co/rest/v1").is_err());
