@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::error::{AppError, AppResult};
+use crate::io::crypto::{load_or_create_vault_key, open_secret, seal_secret};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -54,8 +55,59 @@ impl Default for CloudSyncConfig {
     }
 }
 
+/// Validates that a Supabase URL is strictly HTTPS, has no embedded credentials/query/path,
+/// and targets a legitimate `*.supabase.co` or `*.supabase.in` host.
+pub fn validate_supabase_url(url: &str) -> AppResult<()> {
+    let trimmed = url.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    let Some(rest) = trimmed.strip_prefix("https://") else {
+        return Err(AppError::Validation(
+            "Supabase Project URL must start with https://".to_string(),
+        ));
+    };
+    if rest.is_empty()
+        || rest.contains('/')
+        || rest.contains('?')
+        || rest.contains('#')
+        || rest.contains('@')
+        || rest.chars().any(|c| c.is_whitespace())
+    {
+        return Err(AppError::Validation(
+            "Supabase Project URL must be a bare https://<project>.supabase.co origin".to_string(),
+        ));
+    }
+
+    let host = rest.to_ascii_lowercase();
+    let valid_suffix = host.ends_with(".supabase.co") || host.ends_with(".supabase.in");
+    if !valid_suffix {
+        return Err(AppError::Validation(
+            "Supabase Project URL must belong to a *.supabase.co or *.supabase.in domain"
+                .to_string(),
+        ));
+    }
+
+    let valid_labels = host.split('.').all(|label| {
+        !label.is_empty()
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    });
+    if !valid_labels {
+        return Err(AppError::Validation(
+            "Supabase Project URL contains an invalid hostname".to_string(),
+        ));
+    }
+
+    Ok(())
+}
+
 struct CloudSyncInner {
     path: PathBuf,
+    vault_key: [u8; 32],
     current: CloudSyncConfig,
 }
 
@@ -67,25 +119,64 @@ impl CloudSyncStore {
     pub fn load_or_create(app_data_dir: impl AsRef<Path>) -> AppResult<Self> {
         let dir = app_data_dir.as_ref();
         fs::create_dir_all(dir)?;
+        let vault_key = load_or_create_vault_key(dir)?;
         let path = dir.join("cloud_sync.json");
 
         let config = if path.exists() {
             let raw = fs::read_to_string(&path)?;
             let mut parsed = serde_json::from_str::<CloudSyncConfig>(&raw).unwrap_or_default();
+            let mut needs_rewrite = false;
+
             if parsed.device_id.trim().is_empty() {
                 parsed.device_id = default_device_id();
-                let _ = Self::write_atomic(&path, &parsed);
+                needs_rewrite = true;
+            }
+
+            // Decrypt session tokens (and migrate any legacy plaintext tokens to encrypted form)
+            if let Some(ref raw_at) = parsed.access_token {
+                match open_secret(&vault_key, raw_at) {
+                    Ok((pt, was_legacy)) => {
+                        parsed.access_token = Some(pt);
+                        if was_legacy {
+                            needs_rewrite = true;
+                        }
+                    }
+                    Err(_) => {
+                        parsed.access_token = None;
+                        parsed.refresh_token = None;
+                        needs_rewrite = true;
+                    }
+                }
+            }
+            if let Some(ref raw_rt) = parsed.refresh_token {
+                match open_secret(&vault_key, raw_rt) {
+                    Ok((pt, was_legacy)) => {
+                        parsed.refresh_token = Some(pt);
+                        if was_legacy {
+                            needs_rewrite = true;
+                        }
+                    }
+                    Err(_) => {
+                        parsed.refresh_token = None;
+                        needs_rewrite = true;
+                    }
+                }
+            }
+
+            if needs_rewrite {
+                let _ = Self::write_atomic(&path, &vault_key, &parsed);
             }
             parsed
         } else {
             let defaults = CloudSyncConfig::default();
-            Self::write_atomic(&path, &defaults)?;
+            Self::write_atomic(&path, &vault_key, &defaults)?;
             defaults
         };
 
         Ok(Self {
             inner: Mutex::new(CloudSyncInner {
                 path,
+                vault_key,
                 current: config,
             }),
         })
@@ -103,11 +194,7 @@ impl CloudSyncStore {
         next.supabase_url = next.supabase_url.trim().trim_end_matches('/').to_string();
         next.supabase_anon_key = next.supabase_anon_key.trim().to_string();
 
-        if !next.supabase_url.is_empty() && !next.supabase_url.starts_with("https://") {
-            return Err(AppError::Validation(
-                "Supabase Project URL must start with https://".to_string(),
-            ));
-        }
+        validate_supabase_url(&next.supabase_url)?;
 
         let mut guard = self
             .inner
@@ -120,7 +207,7 @@ impl CloudSyncStore {
                 guard.current.device_id.clone()
             };
         }
-        Self::write_atomic(&guard.path, &next)?;
+        Self::write_atomic(&guard.path, &guard.vault_key, &next)?;
         guard.current = next.clone();
         Ok(next)
     }
@@ -135,13 +222,29 @@ impl CloudSyncStore {
         guard.current.expires_at = None;
         guard.current.user_id = None;
         guard.current.user_email = None;
-        Self::write_atomic(&guard.path, &guard.current)?;
+        Self::write_atomic(&guard.path, &guard.vault_key, &guard.current)?;
         Ok(guard.current.clone())
     }
 
-    fn write_atomic(path: &Path, config: &CloudSyncConfig) -> AppResult<()> {
+    fn write_atomic(
+        path: &Path,
+        vault_key: &[u8; 32],
+        config: &CloudSyncConfig,
+    ) -> AppResult<()> {
+        let mut on_disk = config.clone();
+        on_disk.access_token = config
+            .access_token
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(|s| seal_secret(vault_key, s));
+        on_disk.refresh_token = config
+            .refresh_token
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(|s| seal_secret(vault_key, s));
+
         let tmp_path = path.with_extension("json.tmp");
-        let serialized = serde_json::to_string_pretty(config)?;
+        let serialized = serde_json::to_string_pretty(&on_disk)?;
         fs::write(&tmp_path, serialized)?;
         #[cfg(unix)]
         {
@@ -150,5 +253,21 @@ impl CloudSyncStore {
         }
         fs::rename(&tmp_path, path)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_supabase_url_strictly() {
+        assert!(validate_supabase_url("").is_ok());
+        assert!(validate_supabase_url("https://foawydhntqpaybdxizfc.supabase.co").is_ok());
+        assert!(validate_supabase_url("https://demo-123.supabase.co/").is_ok());
+        assert!(validate_supabase_url("http://foawydhntqpaybdxizfc.supabase.co").is_err());
+        assert!(validate_supabase_url("https://evil.example.com").is_err());
+        assert!(validate_supabase_url("https://user@abc.supabase.co").is_err());
+        assert!(validate_supabase_url("https://abc.supabase.co/rest/v1").is_err());
     }
 }

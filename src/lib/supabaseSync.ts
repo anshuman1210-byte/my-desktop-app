@@ -62,16 +62,50 @@ function normalizeUrl(url: string): string {
   return url.trim().replace(/\/+$/, "");
 }
 
+function assertValidSupabaseUrl(url: string): string {
+  const clean = normalizeUrl(url);
+  let parsed: URL;
+  try {
+    parsed = new URL(clean);
+  } catch {
+    throw new Error("Invalid Supabase Project URL.");
+  }
+  if (
+    parsed.protocol !== "https:" ||
+    parsed.username ||
+    parsed.password ||
+    (parsed.pathname && parsed.pathname !== "/") ||
+    parsed.search ||
+    parsed.hash ||
+    !(
+      parsed.hostname.endsWith(".supabase.co") ||
+      parsed.hostname.endsWith(".supabase.in")
+    )
+  ) {
+    throw new Error(
+      "Supabase Project URL must be a valid https://<project>.supabase.co origin.",
+    );
+  }
+  return clean;
+}
+
+export function redactSecrets(message: string): string {
+  return message
+    .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, "Bearer [REDACTED]")
+    .replace(/eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]*/g, "[JWT_REDACTED]")
+    .replace(/\b(?:sb_(?:publishable|secret)|ilw)_[A-Za-z0-9_-]{8,}\b/g, "[TOKEN_REDACTED]");
+}
+
 function extractApiError(data: unknown, fallback: string): string {
   if (data && typeof data === "object") {
     const obj = data as Record<string, unknown>;
     for (const key of ["error_description", "msg", "message", "hint", "details"]) {
       if (typeof obj[key] === "string" && obj[key]) {
-        return obj[key] as string;
+        return redactSecrets(obj[key] as string);
       }
     }
   }
-  return fallback;
+  return redactSecrets(fallback);
 }
 
 function base64ToUint8Array(base64: string): Uint8Array {
@@ -132,7 +166,7 @@ export async function signUpSupabase(
   password: string,
   currentConfig: CloudSyncConfig,
 ): Promise<{ config: CloudSyncConfig; needsEmailConfirmation: boolean }> {
-  const baseUrl = normalizeUrl(supabaseUrl);
+  const baseUrl = assertValidSupabaseUrl(supabaseUrl);
   const res = await fetch(`${baseUrl}/auth/v1/signup`, {
     method: "POST",
     headers: {
@@ -175,7 +209,7 @@ export async function signInSupabase(
   password: string,
   currentConfig: CloudSyncConfig,
 ): Promise<CloudSyncConfig> {
-  const baseUrl = normalizeUrl(supabaseUrl);
+  const baseUrl = assertValidSupabaseUrl(supabaseUrl);
   const res = await fetch(`${baseUrl}/auth/v1/token?grant_type=password`, {
     method: "POST",
     headers: {
