@@ -19,6 +19,7 @@ import {
   Plus,
   RotateCcw,
   Search,
+  Share2,
   StickyNote,
   Timer,
   Trash2,
@@ -63,6 +64,7 @@ import {
   ExerciseThumb,
 } from "../../components/ui/ExerciseFormModal";
 import { PlateCalcModal } from "../../components/ui/PlateCalcModal";
+import { shareOrDownloadWorkoutCard } from "../../lib/workoutShareCard";
 import {
   ExerciseHistoryModal,
   ExerciseHistoryTarget,
@@ -340,6 +342,7 @@ export function LoggerView() {
       <FinishCelebration
         summary={finishSummary}
         unit={unit}
+        distanceUnit={distanceUnit}
         onClose={() => {
           setFinishSummary(null);
           invalidateAll();
@@ -1958,13 +1961,40 @@ function FinishWorkoutModal({
 function FinishCelebration({
   summary,
   unit,
+  distanceUnit,
   onClose,
 }: {
   summary: WorkoutFinishSummary;
   unit: "kg" | "lb";
+  distanceUnit: "km" | "mi";
   onClose: () => void;
 }) {
   const { workout, achievedPrs } = summary;
+  const [sharing, setSharing] = useState(false);
+  const [shareNote, setShareNote] = useState<string | null>(null);
+
+  const handleShare = async () => {
+    setSharing(true);
+    setShareNote(null);
+    try {
+      const mode = await shareOrDownloadWorkoutCard({
+        workout,
+        achievedPrs,
+        weightUnit: unit,
+        distanceUnit,
+      });
+      setShareNote(
+        mode === "shared"
+          ? "Summary card ready in Share Sheet."
+          : "Summary PNG downloaded.",
+      );
+    } catch {
+      setShareNote("Could not generate summary card.");
+    } finally {
+      setSharing(false);
+    }
+  };
+
   return (
     <div className="mx-auto max-w-lg rounded-2xl border border-slate-200 bg-white p-8 text-center shadow-lg dark:border-slate-800 dark:bg-[#131822]">
       <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-emerald-500/15 text-emerald-500">
@@ -2014,12 +2044,27 @@ function FinishCelebration({
         </div>
       )}
 
-      <button
-        onClick={onClose}
-        className="mt-6 w-full rounded-lg bg-blue-600 py-2.5 text-sm font-semibold text-white hover:bg-blue-500"
-      >
-        Done
-      </button>
+      {shareNote && (
+        <p className="mt-3 text-xs font-medium text-emerald-500">{shareNote}</p>
+      )}
+
+      <div className="mt-6 flex flex-col gap-2 sm:flex-row">
+        <button
+          type="button"
+          onClick={handleShare}
+          disabled={sharing}
+          className="inline-flex flex-1 items-center justify-center gap-2 rounded-lg border border-slate-200 bg-slate-50 py-2.5 text-sm font-semibold text-slate-800 transition hover:border-blue-500/60 hover:text-blue-500 disabled:opacity-50 dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
+        >
+          <Share2 className="h-4 w-4" />
+          {sharing ? "Rendering..." : "Share Summary Card"}
+        </button>
+        <button
+          onClick={onClose}
+          className="flex-1 rounded-lg bg-blue-600 py-2.5 text-sm font-semibold text-white hover:bg-blue-500"
+        >
+          Done
+        </button>
+      </div>
     </div>
   );
 }
