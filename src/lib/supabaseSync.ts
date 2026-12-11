@@ -689,3 +689,162 @@ export async function runProfileSync(): Promise<SyncRunSummary> {
     syncedAt,
   };
 }
+
+// ============================================================
+// APPLE WATCH / IPHONE SHORTCUTS WEBHOOK HELPERS
+// ============================================================
+export interface AppleWatchTokenMeta {
+  hasToken: boolean;
+  createdAt: string | null;
+  lastUsedAt: string | null;
+  webhookUrl: string;
+}
+
+async function sha256HexBrowser(input: string): Promise<string> {
+  const bytes = new TextEncoder().encode(input);
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+function generateRandomHexToken(byteLen = 24): string {
+  const bytes = new Uint8Array(byteLen);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+export async function getAppleWatchTokenMeta(
+  profileId: string,
+): Promise<AppleWatchTokenMeta> {
+  const rawConfig = await ipc.getSyncConfig();
+  const config = await ensureFreshSession(rawConfig);
+  const baseUrl = normalizeUrl(config.supabaseUrl);
+  const webhookUrl = `${baseUrl}/functions/v1/apple-health-import`;
+
+  const res = await fetch(
+    `${baseUrl}/rest/v1/ironlog_webhook_tokens?user_id=eq.${encodeURIComponent(
+      config.userId!,
+    )}&profile_id=eq.${encodeURIComponent(profileId)}&select=created_at,last_used_at`,
+    {
+      headers: {
+        apikey: config.supabaseAnonKey,
+        Authorization: `Bearer ${config.accessToken!}`,
+      },
+    },
+  );
+  if (!res.ok) {
+    return { hasToken: false, createdAt: null, lastUsedAt: null, webhookUrl };
+  }
+  const rows = (await res.json()) as { created_at: string; last_used_at: string | null }[];
+  const row = rows[0];
+  return {
+    hasToken: Boolean(row),
+    createdAt: row?.created_at ?? null,
+    lastUsedAt: row?.last_used_at ?? null,
+    webhookUrl,
+  };
+}
+
+export async function generateAppleWatchToken(
+  profileId: string,
+): Promise<{ token: string; webhookUrl: string }> {
+  const rawConfig = await ipc.getSyncConfig();
+  const config = await ensureFreshSession(rawConfig);
+  const baseUrl = normalizeUrl(config.supabaseUrl);
+  const webhookUrl = `${baseUrl}/functions/v1/apple-health-import`;
+
+  const token = `ilaw_${generateRandomHexToken(24)}`;
+  const tokenHash = await sha256HexBrowser(token);
+
+  const res = await fetch(
+    `${baseUrl}/rest/v1/ironlog_webhook_tokens?on_conflict=user_id,profile_id`,
+    {
+      method: "POST",
+      headers: {
+        apikey: config.supabaseAnonKey,
+        Authorization: `Bearer ${config.accessToken!}`,
+        "Content-Type": "application/json",
+        Prefer: "resolution=merge-duplicates,return=minimal",
+      },
+      body: JSON.stringify({
+        user_id: config.userId!,
+        profile_id: profileId,
+        token_hash: tokenHash,
+        label: "Apple Watch Shortcut",
+      }),
+    },
+  );
+  if (!res.ok) {
+    const errBody = await res.json().catch(() => ({}));
+    throw new Error(
+      extractApiError(errBody, `Failed to save Apple Watch token (${res.status})`),
+    );
+  }
+  return { token, webhookUrl };
+}
+
+export async function revokeAppleWatchToken(profileId: string): Promise<void> {
+  const rawConfig = await ipc.getSyncConfig();
+  const config = await ensureFreshSession(rawConfig);
+  const baseUrl = normalizeUrl(config.supabaseUrl);
+
+  const res = await fetch(
+    `${baseUrl}/rest/v1/ironlog_webhook_tokens?user_id=eq.${encodeURIComponent(
+      config.userId!,
+    )}&profile_id=eq.${encodeURIComponent(profileId)}`,
+    {
+      method: "DELETE",
+      headers: {
+        apikey: config.supabaseAnonKey,
+        Authorization: `Bearer ${config.accessToken!}`,
+      },
+    },
+  );
+  if (!res.ok) {
+    const errBody = await res.json().catch(() => ({}));
+    throw new Error(
+      extractApiError(errBody, `Failed to revoke token (${res.status})`),
+    );
+  }
+}
+
+export async function sendTestAppleWatchWorkout(
+  webhookUrl: string,
+  token: string,
+): Promise<{ imported: number; title: string }> {
+  const now = new Date();
+  const started = new Date(now.getTime() - 28 * 60 * 1000);
+  const res = await fetch(webhookUrl, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-IronLog-Token": token,
+    },
+    body: JSON.stringify({
+      activity: "Outdoor Run",
+      startedAt: started.toISOString(),
+      endedAt: now.toISOString(),
+      durationMinutes: 28,
+      distanceKm: 5.0,
+      activeCalories: 360,
+      avgHeartRate: 152,
+      notes: "Test sync from IronLog",
+    }),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    imported?: number;
+    workouts?: { title: string }[];
+    error?: string;
+  };
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || `Test sync failed (${res.status})`);
+  }
+  return {
+    imported: data.imported ?? 1,
+    title: data.workouts?.[0]?.title ?? "Outdoor Run (Apple Watch)",
+  };
+}

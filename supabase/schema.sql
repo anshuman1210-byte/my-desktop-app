@@ -183,3 +183,46 @@ create policy "ironlog_photos_delete_own"
     bucket_id = 'ironlog-photos'
     and (storage.foldername(name))[1] = (select auth.uid())::text
   );
+
+-- 5. Per-Profile Webhook Tokens for Apple Watch / iPhone Shortcuts Cardio Sync
+create table if not exists public.ironlog_webhook_tokens (
+  id           uuid        primary key default gen_random_uuid(),
+  user_id      uuid        not null references auth.users(id) on delete cascade,
+  profile_id   text        not null default 'default',
+  token_hash   text        not null unique,
+  label        text        not null default 'Apple Watch Shortcut',
+  last_used_at timestamptz,
+  created_at   timestamptz not null default now(),
+  unique (user_id, profile_id)
+);
+
+revoke all on public.ironlog_webhook_tokens from anon;
+grant select, insert, update, delete on public.ironlog_webhook_tokens to authenticated;
+
+alter table public.ironlog_webhook_tokens enable row level security;
+
+drop policy if exists "ironlog_webhook_tokens_select_own" on public.ironlog_webhook_tokens;
+drop policy if exists "ironlog_webhook_tokens_insert_own" on public.ironlog_webhook_tokens;
+drop policy if exists "ironlog_webhook_tokens_update_own" on public.ironlog_webhook_tokens;
+drop policy if exists "ironlog_webhook_tokens_delete_own" on public.ironlog_webhook_tokens;
+
+create policy "ironlog_webhook_tokens_select_own"
+  on public.ironlog_webhook_tokens for select
+  to authenticated
+  using ((select auth.uid()) = user_id);
+
+create policy "ironlog_webhook_tokens_insert_own"
+  on public.ironlog_webhook_tokens for insert
+  to authenticated
+  with check ((select auth.uid()) = user_id);
+
+create policy "ironlog_webhook_tokens_update_own"
+  on public.ironlog_webhook_tokens for update
+  to authenticated
+  using ((select auth.uid()) = user_id)
+  with check ((select auth.uid()) = user_id);
+
+create policy "ironlog_webhook_tokens_delete_own"
+  on public.ironlog_webhook_tokens for delete
+  to authenticated
+  using ((select auth.uid()) = user_id);

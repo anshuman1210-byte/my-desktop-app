@@ -2,15 +2,28 @@ import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertCircle,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   Cloud,
   CloudOff,
+  Copy,
+  KeyRound,
   LogOut,
   RefreshCw,
+  Send,
+  Trash2,
+  Watch,
 } from "lucide-react";
 import { ipc } from "../../lib/ipc";
+import {
+  AppleWatchTokenMeta,
+  generateAppleWatchToken,
+  getAppleWatchTokenMeta,
+  revokeAppleWatchToken,
+  sendTestAppleWatchWorkout,
+} from "../../lib/supabaseSync";
 import { extractErrorMessage } from "../../lib/units";
 import { useSyncStore } from "../../stores/useSyncStore";
 
@@ -48,6 +61,11 @@ export function CloudSyncCard() {
   const [authPending, setAuthPending] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [showWatchPanel, setShowWatchPanel] = useState(false);
+  const [watchMeta, setWatchMeta] = useState<AppleWatchTokenMeta | null>(null);
+  const [freshToken, setFreshToken] = useState<string | null>(null);
+  const [watchBusy, setWatchBusy] = useState(false);
+  const [copiedField, setCopiedField] = useState<"url" | "token" | null>(null);
 
   useEffect(() => {
     void hydrate();
@@ -65,6 +83,89 @@ export function CloudSyncCard() {
   const activeProfile = profilesQuery.data?.profiles.find(
     (p) => p.id === profilesQuery.data?.activeProfileId,
   );
+  const activeProfileId = activeProfile?.id ?? "default";
+
+  useEffect(() => {
+    if (!isSignedIn) {
+      setWatchMeta(null);
+      setFreshToken(null);
+      return;
+    }
+    void getAppleWatchTokenMeta(activeProfileId)
+      .then(setWatchMeta)
+      .catch(() => {});
+  }, [isSignedIn, activeProfileId]);
+
+  const copyText = async (text: string, field: "url" | "token") => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedField(field);
+      window.setTimeout(() => setCopiedField(null), 1800);
+    } catch {
+      setError("Could not copy automatically — select and copy the text manually.");
+    }
+  };
+
+  const handleGenerateWatchToken = async () => {
+    setWatchBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const { token, webhookUrl } = await generateAppleWatchToken(activeProfileId);
+      setFreshToken(token);
+      setWatchMeta({
+        hasToken: true,
+        createdAt: new Date().toISOString(),
+        lastUsedAt: null,
+        webhookUrl,
+      });
+      setNotice(
+        "Apple Watch sync token generated! Copy it below and paste it into your iPhone Shortcut's X-IronLog-Token header.",
+      );
+    } catch (err) {
+      setError(extractErrorMessage(err, "Failed to generate Apple Watch token"));
+    } finally {
+      setWatchBusy(false);
+    }
+  };
+
+  const handleRevokeWatchToken = async () => {
+    setWatchBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await revokeAppleWatchToken(activeProfileId);
+      setFreshToken(null);
+      setWatchMeta((prev) =>
+        prev ? { ...prev, hasToken: false, createdAt: null, lastUsedAt: null } : null,
+      );
+      setNotice("Apple Watch sync token revoked.");
+    } catch (err) {
+      setError(extractErrorMessage(err, "Failed to revoke Apple Watch token"));
+    } finally {
+      setWatchBusy(false);
+    }
+  };
+
+  const handleTestWatchSync = async () => {
+    if (!freshToken || !watchMeta?.webhookUrl) return;
+    setWatchBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await sendTestAppleWatchWorkout(watchMeta.webhookUrl, freshToken);
+      await syncNow(queryClient);
+      const updatedMeta = await getAppleWatchTokenMeta(activeProfileId);
+      setWatchMeta(updatedMeta);
+      setNotice(
+        `Synced test session "${res.title}"! Check your Workout History to see it.`,
+      );
+    } catch (err) {
+      setError(extractErrorMessage(err, "Test Apple Watch sync failed"));
+    } finally {
+      setWatchBusy(false);
+    }
+  };
 
   const handleAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -293,6 +394,197 @@ export function CloudSyncCard() {
               )}
             </div>
           )}
+
+          {/* Apple Watch Cardio Sync (iPhone Shortcuts -> Supabase Edge Function) */}
+          <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 dark:border-slate-800 dark:bg-[#0B0E14]">
+            <button
+              type="button"
+              onClick={() => setShowWatchPanel((v) => !v)}
+              className="flex w-full items-center justify-between gap-2 text-left"
+            >
+              <div className="flex items-center gap-2">
+                <Watch className="h-4 w-4 text-emerald-500" />
+                <div>
+                  <div className="flex items-center gap-2 text-xs font-semibold text-slate-900 dark:text-slate-100">
+                    Apple Watch Cardio Sync (iPhone Shortcuts)
+                    {watchMeta?.hasToken && (
+                      <span className="rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-500">
+                        Active
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-slate-500">
+                    Automatically import Apple Watch runs, cycling, rowing &amp; HIIT into
+                    IronLog after every workout
+                  </p>
+                </div>
+              </div>
+              {showWatchPanel ? (
+                <ChevronUp className="h-4 w-4 shrink-0 text-slate-400" />
+              ) : (
+                <ChevronDown className="h-4 w-4 shrink-0 text-slate-400" />
+              )}
+            </button>
+
+            {showWatchPanel && (
+              <div className="mt-3.5 space-y-3 border-t border-slate-200 pt-3 dark:border-slate-800">
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-500">
+                    Webhook Endpoint URL (POST)
+                  </label>
+                  <div className="mt-1 flex items-center gap-1.5">
+                    <input
+                      type="text"
+                      readOnly
+                      value={
+                        watchMeta?.webhookUrl ??
+                        `${config.supabaseUrl.replace(/\/+$/, "")}/functions/v1/apple-health-import`
+                      }
+                      className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-[11px] text-slate-700 dark:border-slate-700 dark:bg-[#131822] dark:text-slate-200"
+                    />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void copyText(
+                          watchMeta?.webhookUrl ??
+                            `${config.supabaseUrl.replace(/\/+$/, "")}/functions/v1/apple-health-import`,
+                          "url",
+                        )
+                      }
+                      className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-[#131822] dark:text-slate-200"
+                    >
+                      {copiedField === "url" ? (
+                        <Check className="h-3.5 w-3.5 text-emerald-500" />
+                      ) : (
+                        <Copy className="h-3.5 w-3.5" />
+                      )}
+                      {copiedField === "url" ? "Copied" : "Copy"}
+                    </button>
+                  </div>
+                </div>
+
+                {freshToken && (
+                  <div>
+                    <label className="block text-[11px] font-medium text-emerald-500">
+                      Your Secret Token (Header: X-IronLog-Token) — Copy now!
+                    </label>
+                    <div className="mt-1 flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        readOnly
+                        value={freshToken}
+                        className="min-w-0 flex-1 rounded-lg border border-emerald-500/40 bg-white px-2.5 py-1.5 font-mono text-[11px] text-slate-900 dark:bg-[#131822] dark:text-slate-100"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => void copyText(freshToken, "token")}
+                        className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-emerald-500"
+                      >
+                        {copiedField === "token" ? (
+                          <Check className="h-3.5 w-3.5" />
+                        ) : (
+                          <Copy className="h-3.5 w-3.5" />
+                        )}
+                        {copiedField === "token" ? "Copied" : "Copy"}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={watchBusy}
+                    onClick={() => void handleGenerateWatchToken()}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-500 disabled:opacity-60"
+                  >
+                    <KeyRound className="h-3.5 w-3.5" />
+                    {watchMeta?.hasToken ? "Rotate Token" : "Generate Sync Token"}
+                  </button>
+
+                  {freshToken && (
+                    <button
+                      type="button"
+                      disabled={watchBusy}
+                      onClick={() => void handleTestWatchSync()}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-1.5 text-xs font-semibold text-emerald-600 hover:bg-emerald-500/20 disabled:opacity-60 dark:text-emerald-400"
+                    >
+                      <Send className="h-3.5 w-3.5" />
+                      Send Test Run &amp; Sync
+                    </button>
+                  )}
+
+                  {watchMeta?.hasToken && (
+                    <button
+                      type="button"
+                      disabled={watchBusy}
+                      onClick={() => void handleRevokeWatchToken()}
+                      className="inline-flex items-center gap-1 rounded-lg border border-rose-500/30 px-2.5 py-1.5 text-xs font-medium text-rose-500 hover:bg-rose-500/10 disabled:opacity-60"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      Revoke
+                    </button>
+                  )}
+                </div>
+
+                {watchMeta?.lastUsedAt && (
+                  <p className="text-[11px] text-slate-500">
+                    Last Apple Watch import:{" "}
+                    <strong className="text-slate-700 dark:text-slate-300">
+                      {new Date(watchMeta.lastUsedAt).toLocaleString()}
+                    </strong>
+                  </p>
+                )}
+
+                <div className="rounded-lg border border-slate-200 bg-white p-3 text-[11px] leading-relaxed text-slate-600 dark:border-slate-800 dark:bg-[#131822] dark:text-slate-300">
+                  <p className="font-semibold text-slate-800 dark:text-slate-100">
+                    2-Minute iPhone Shortcuts Automation Setup:
+                  </p>
+                  <ol className="mt-1.5 list-decimal space-y-1 pl-4">
+                    <li>
+                      Open the <strong>Shortcuts</strong> app on your iPhone →{" "}
+                      <strong>Automation</strong> → <strong>+</strong> →{" "}
+                      <strong>Workout</strong> → choose <em>Any Workout</em> &amp;{" "}
+                      <em>Ends</em> → set to <strong>Run Immediately</strong>.
+                    </li>
+                    <li>
+                      Add action <strong>Find Health Samples</strong> → Type:{" "}
+                      <em>Workouts</em>, Sort by: <em>Start Date (Latest First)</em>,
+                      Limit: <strong>1</strong>.
+                    </li>
+                    <li>
+                      Add action <strong>Get Contents of URL</strong> → paste the Webhook
+                      URL above, Method: <strong>POST</strong>, Header:{" "}
+                      <code className="rounded bg-slate-100 px-1 dark:bg-slate-800">
+                        X-IronLog-Token
+                      </code>{" "}
+                      = your token, Request Body: <strong>JSON</strong> with fields{" "}
+                      <code className="rounded bg-slate-100 px-1 dark:bg-slate-800">
+                        activity
+                      </code>
+                      ,{" "}
+                      <code className="rounded bg-slate-100 px-1 dark:bg-slate-800">
+                        startedAt
+                      </code>
+                      ,{" "}
+                      <code className="rounded bg-slate-100 px-1 dark:bg-slate-800">
+                        durationMinutes
+                      </code>
+                      ,{" "}
+                      <code className="rounded bg-slate-100 px-1 dark:bg-slate-800">
+                        distanceKm
+                      </code>
+                      ,{" "}
+                      <code className="rounded bg-slate-100 px-1 dark:bg-slate-800">
+                        activeCalories
+                      </code>{" "}
+                      mapped to the Workout sample properties.
+                    </li>
+                  </ol>
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       ) : (
         <form onSubmit={(e) => void handleAuthSubmit(e)} className="mt-4 space-y-3">
