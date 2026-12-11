@@ -22,40 +22,50 @@ on:
           - macos-15
           - macos-latest
 
-permissions:
-  contents: write
+# Least-privilege default: grant write scope only to jobs that publish releases
+permissions: {}
 
 jobs:
   build-macos:
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.target_os == 'all' || inputs.target_os == 'macos' }}
     runs-on: ${{ inputs.macos_runner || 'macos-15' }}
     timeout-minutes: 45
+    permissions:
+      contents: write
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
           cache: npm
 
       - name: Install Rust stable (Apple Silicon + Intel targets)
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
+          toolchain: stable
           targets: aarch64-apple-darwin,x86_64-apple-darwin
 
       - name: Rust cache
-        uses: swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: "./src-tauri -> target"
 
       - name: Install frontend dependencies
         run: npm ci
 
+      - name: Run frontend and Rust tests before packaging
+        run: |
+          npm test
+          cargo test --manifest-path src-tauri/Cargo.toml
+
       - name: Build and publish universal macOS bundle
-        uses: tauri-apps/tauri-action@v0
+        uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # Optional: uncomment and add repository secrets when code-signing is configured
@@ -73,34 +83,51 @@ jobs:
           prerelease: false
           args: "--target universal-apple-darwin"
 
+      - name: Publish macOS bundle SHA-256 checksums to summary
+        shell: bash
+        run: |
+          echo "### macOS Bundle SHA-256 Checksums" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          find src-tauri/target/universal-apple-darwin/release/bundle -type f \( -name "*.dmg" -o -name "*.tar.gz" -o -name "*.zip" \) -exec shasum -a 256 {} + >> "$GITHUB_STEP_SUMMARY" || true
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+
   build-windows:
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.target_os == 'all' || inputs.target_os == 'windows' }}
     runs-on: windows-latest
     timeout-minutes: 45
+    permissions:
+      contents: write
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
           cache: npm
 
       - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
 
       - name: Rust cache
-        uses: swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: "./src-tauri -> target"
 
       - name: Install frontend dependencies
         run: npm ci
 
+      - name: Run frontend tests before packaging
+        run: npm test
+
       - name: Build and publish Windows bundle
-        uses: tauri-apps/tauri-action@v0
+        uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
@@ -109,3 +136,14 @@ jobs:
           releaseBody: "See the assets below to download and install IronLog for macOS or Windows."
           releaseDraft: true
           prerelease: false
+
+      - name: Publish Windows bundle SHA-256 checksums to summary
+        shell: pwsh
+        run: |
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "### Windows Bundle SHA-256 Checksums"
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value '```'
+          Get-ChildItem -Path "src-tauri/target/release/bundle" -Recurse -Include *.msi,*.exe | ForEach-Object {
+            $hash = (Get-FileHash -Path $_.FullName -Algorithm SHA256).Hash.ToLower()
+            Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "$hash  $($_.Name)"
+          }
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value '```'
