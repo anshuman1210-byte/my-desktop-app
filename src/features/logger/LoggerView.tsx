@@ -8,6 +8,8 @@ import {
   Calculator,
   CalendarDays,
   Check,
+  ChevronDown,
+  ChevronUp,
   Clock,
   CopyCheck,
   Flame,
@@ -94,6 +96,29 @@ const RPE_CHOICES: { value: number; rir: string }[] = [
   { value: 10, rir: "Max" },
 ];
 
+const SUPERSET_PALETTE = [
+  {
+    rail: "border-l-4 border-l-violet-500 dark:border-l-violet-500",
+    badge: "bg-violet-500/15 text-violet-400",
+  },
+  {
+    rail: "border-l-4 border-l-cyan-500 dark:border-l-cyan-500",
+    badge: "bg-cyan-500/15 text-cyan-400",
+  },
+  {
+    rail: "border-l-4 border-l-amber-500 dark:border-l-amber-500",
+    badge: "bg-amber-500/15 text-amber-500",
+  },
+  {
+    rail: "border-l-4 border-l-emerald-500 dark:border-l-emerald-500",
+    badge: "bg-emerald-500/15 text-emerald-500",
+  },
+  {
+    rail: "border-l-4 border-l-rose-500 dark:border-l-rose-500",
+    badge: "bg-rose-500/15 text-rose-400",
+  },
+];
+
 export function LoggerView() {
   const queryClient = useQueryClient();
   const settings = useSettingsStore((s) => s.settings);
@@ -116,6 +141,9 @@ export function LoggerView() {
   } | null>(null);
   const [openNotesIds, setOpenNotesIds] = useState<Record<string, boolean>>({});
   const [openPinnedIds, setOpenPinnedIds] = useState<Record<string, boolean>>({});
+  const [collapsedExerciseIds, setCollapsedExerciseIds] = useState<Record<string, boolean>>(
+    {},
+  );
   const [showFinishModal, setShowFinishModal] = useState(false);
   const [showDiscardConfirm, setShowDiscardConfirm] = useState(false);
   const [deletingHistoryWorkout, setDeletingHistoryWorkout] = useState<{
@@ -883,9 +911,33 @@ export function LoggerView() {
 
       {/* Exercise Cards */}
       <div className="space-y-4">
-        {active.exercises.map((ex, idx) => {
+        {(() => {
+          const supersetMeta = new Map<
+            string,
+            { letter: string; rail: string; badge: string }
+          >();
+          let groupCounter = 0;
+          for (const item of active.exercises) {
+            if (item.supersetId && !supersetMeta.has(item.supersetId)) {
+              const palette = SUPERSET_PALETTE[groupCounter % SUPERSET_PALETTE.length];
+              supersetMeta.set(item.supersetId, {
+                letter: String.fromCharCode(65 + (groupCounter % 26)),
+                ...palette,
+              });
+              groupCounter += 1;
+            }
+          }
+
+          return active.exercises.map((ex, idx) => {
           const exUnit = ex.weightUnitOverride ?? unit;
           const showNotes = Boolean(ex.notes) || Boolean(openNotesIds[ex.id]);
+          const isCollapsed = Boolean(collapsedExerciseIds[ex.id]);
+          const completedSetsCount = ex.sets.filter((s) => s.isCompleted).length;
+          const allSetsDone = ex.sets.length > 0 && completedSetsCount === ex.sets.length;
+          const ssInfo = ex.supersetId ? supersetMeta.get(ex.supersetId) : undefined;
+          const continuesSuperset = Boolean(
+            ex.supersetId && active.exercises[idx - 1]?.supersetId === ex.supersetId,
+          );
           const isBarbellLike =
             ex.equipment === "barbell" ||
             ex.equipment === "ez_bar" ||
@@ -915,9 +967,13 @@ export function LoggerView() {
           <div
             key={ex.id}
             className={`rounded-xl border bg-white p-3 sm:p-4 dark:bg-[#131822] ${
-              ex.supersetId
-                ? "border-l-4 border-slate-200 border-l-violet-500 dark:border-slate-800 dark:border-l-violet-500"
-                : "border-slate-200 dark:border-slate-800/80"
+              continuesSuperset ? "-mt-2" : ""
+            } ${
+              ssInfo
+                ? `border-slate-200 dark:border-slate-800 ${ssInfo.rail}`
+                : allSetsDone
+                  ? "border-emerald-500/35 dark:border-emerald-500/30"
+                  : "border-slate-200 dark:border-slate-800/80"
             }`}
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -947,7 +1003,7 @@ export function LoggerView() {
                       defaultRestSec: ex.restSeconds,
                     })
                   }
-                  title="View movement GIF & form cues"
+                  title="View movement guide & form cues"
                   className="inline-flex items-center gap-1.5 text-left text-base font-semibold text-blue-600 hover:underline dark:text-blue-400"
                 >
                   {ex.exerciseName}
@@ -961,22 +1017,50 @@ export function LoggerView() {
                     {ex.weightUnitOverride}
                   </span>
                 )}
-                {ex.supersetId && (
+                {ssInfo && (
                   <span
                     title={
                       active.exercises[idx + 1]?.supersetId === ex.supersetId
-                        ? "Superset — auto rest timer waits until the final exercise in this group"
-                        : "Final exercise in superset — auto rest timer starts after each set"
+                        ? `Superset ${ssInfo.letter} — auto rest timer waits until the final exercise in this group`
+                        : `Final exercise in Superset ${ssInfo.letter} — auto rest timer starts after each set`
                     }
-                    className="rounded bg-violet-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-violet-400"
+                    className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${ssInfo.badge}`}
                   >
                     {active.exercises[idx + 1]?.supersetId === ex.supersetId
-                      ? "Superset → next"
-                      : "Superset · rest"}
+                      ? `Superset ${ssInfo.letter} → next`
+                      : `Superset ${ssInfo.letter} · rest`}
+                  </span>
+                )}
+                {ex.sets.length > 0 && (
+                  <span
+                    className={`rounded-full px-2 py-0.5 font-mono text-[10px] font-semibold ${
+                      allSetsDone
+                        ? "bg-emerald-500/15 text-emerald-500"
+                        : "bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400"
+                    }`}
+                  >
+                    {completedSetsCount}/{ex.sets.length}
                   </span>
                 )}
               </div>
               <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setCollapsedExerciseIds((prev) => ({
+                      ...prev,
+                      [ex.id]: !isCollapsed,
+                    }))
+                  }
+                  title={isCollapsed ? "Expand exercise" : "Collapse exercise"}
+                  className="rounded p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                >
+                  {isCollapsed ? (
+                    <ChevronDown className="h-3.5 w-3.5" />
+                  ) : (
+                    <ChevronUp className="h-3.5 w-3.5" />
+                  )}
+                </button>
                 <label
                   title="Per-exercise rest timer (seconds)"
                   className="mr-1 inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[11px] text-slate-500 dark:border-slate-700 dark:bg-[#0B0E14]"
@@ -1163,6 +1247,8 @@ export function LoggerView() {
               </div>
             </div>
 
+            {!isCollapsed && (
+              <>
             {/* Progressive Overload Target Bar */}
             {(() => {
               const workingSets = ex.sets.filter((s) => s.setType !== "warmup");
@@ -1438,9 +1524,12 @@ export function LoggerView() {
                 </button>
               )}
             </div>
+              </>
+            )}
           </div>
           );
-        })}
+        });
+        })()}
 
         <button
           onClick={() => setShowPicker(true)}
