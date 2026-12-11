@@ -17,6 +17,7 @@ import { AppSettings, BootstrapInfo, ipc } from "../../lib/ipc";
 import { downloadOrShareTextFile, extractErrorMessage } from "../../lib/units";
 import { useSettingsStore } from "../../stores/useSettingsStore";
 import { ConfirmDialog } from "../../components/ui/ConfirmDialog";
+import { CloudSyncCard } from "./CloudSyncCard";
 
 export function SettingsView({ bootstrap }: { bootstrap?: BootstrapInfo }) {
   const queryClient = useQueryClient();
@@ -606,6 +607,9 @@ export function SettingsView({ bootstrap }: { bootstrap?: BootstrapInfo }) {
           </div>
         </div>
       </section>
+
+      {/* Cloud Sync (Supabase) */}
+      <CloudSyncCard />
 
       {/* Backups & Importers */}
       <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800/80 dark:bg-[#131822]">

@@ -1,6 +1,8 @@
+use chrono::Utc;
 use serde::Serialize;
 use tauri::State;
 
+use crate::commands::sync::set_sync_state;
 use crate::db::Database;
 use crate::domain::pr_engine::recalculate_all_e1rms_and_prs;
 use crate::error::AppResult;
@@ -30,10 +32,14 @@ pub fn settings_update(
 ) -> AppResult<AppSettings> {
     let previous = store.get()?;
     let saved = store.save(settings)?;
-    if previous.analytics.e1rm_formula != saved.analytics.e1rm_formula {
-        let formula = saved.analytics.e1rm_formula.clone();
-        db.with_conn(|conn| recalculate_all_e1rms_and_prs(conn, &formula))?;
-    }
+    let now = Utc::now().to_rfc3339();
+    db.with_conn(|conn| {
+        set_sync_state(conn, "settings_updated_at", &now)?;
+        if previous.analytics.e1rm_formula != saved.analytics.e1rm_formula {
+            recalculate_all_e1rms_and_prs(conn, &saved.analytics.e1rm_formula)?;
+        }
+        Ok(())
+    })?;
     Ok(saved)
 }
 

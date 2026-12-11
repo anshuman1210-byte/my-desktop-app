@@ -548,6 +548,25 @@ export const ipc = {
   deleteProfile: (profileId: string) =>
     invoke<SwitchProfileResult>("profile_delete", { profileId }),
   getProfileStats: () => invoke<ProfileStats>("profile_get_stats"),
+
+  // Cloud Sync (Supabase)
+  getSyncConfig: () => invoke<CloudSyncConfig>("sync_config_get"),
+  saveSyncConfig: (config: CloudSyncConfig) =>
+    invoke<CloudSyncConfig>("sync_config_save", { config }),
+  clearSyncSession: () => invoke<CloudSyncConfig>("sync_config_clear_session"),
+  getSyncSnapshot: () => invoke<LocalSyncSnapshot>("sync_get_snapshot"),
+  applyRemoteSync: (payload: ApplyRemoteSyncPayload) =>
+    invoke<ApplyRemoteSyncResult>("sync_apply_remote", { payload }),
+  markSyncCompleted: (newServerCursor: string | null) =>
+    invoke<string>("sync_mark_completed", { newServerCursor }),
+  readSyncPhotoBytes: (photoId: string) =>
+    invoke<SyncPhotoBytes>("sync_read_photo_bytes", { photoId }),
+  writeSyncPhotoBytes: (payload: {
+    relPath: string;
+    thumbRelPath: string;
+    fullBase64: string | null;
+    thumbBase64: string | null;
+  }) => invoke<void>("sync_write_photo_bytes", { payload }),
 };
 
 // ============================================================
@@ -562,6 +581,91 @@ export interface UserProfile {
   experienceLevel: "beginner" | "intermediate" | "advanced";
   weeklyTargetWorkouts: number;
   createdAt: string;
+  updatedAt?: string;
+}
+
+// ============================================================
+// CLOUD SYNC (SUPABASE)
+// ============================================================
+export interface CloudSyncConfig {
+  supabaseUrl: string;
+  supabaseAnonKey: string;
+  autoSync: boolean;
+  deviceId: string;
+  accessToken: string | null;
+  refreshToken: string | null;
+  expiresAt: number | null;
+  userId: string | null;
+  userEmail: string | null;
+}
+
+export interface SyncEntityRecord {
+  entityType:
+    | "exercise"
+    | "exercise_override"
+    | "routine_folder"
+    | "routine"
+    | "workout"
+    | "measurement_metric"
+    | "measurement"
+    | "photo";
+  entityId: string;
+  payload: Record<string, unknown>;
+  updatedAt: string;
+  deletedAt: string | null;
+}
+
+export interface SyncProfilePayload {
+  profileId: string;
+  name: string;
+  avatarColor: string;
+  bio: string;
+  trainingGoal: UserProfile["trainingGoal"];
+  experienceLevel: UserProfile["experienceLevel"];
+  weeklyTargetWorkouts: number;
+  settings: AppSettings;
+  updatedAt: string;
+}
+
+export interface LocalPhotoAsset {
+  id: string;
+  relPath: string;
+  thumbRelPath: string;
+  mimeType: string;
+  sha256: string;
+  hasFullFile: boolean;
+  hasThumbFile: boolean;
+}
+
+export interface LocalSyncSnapshot {
+  profile: SyncProfilePayload;
+  lastServerCursor: string | null;
+  lastSyncedAt: string | null;
+  entities: SyncEntityRecord[];
+  photoAssets: LocalPhotoAsset[];
+}
+
+export interface ApplyRemoteSyncPayload {
+  remoteProfile: SyncProfilePayload | null;
+  remoteEntities: SyncEntityRecord[];
+  newServerCursor: string | null;
+}
+
+export interface ApplyRemoteSyncResult {
+  appliedUpserts: number;
+  appliedDeletes: number;
+  skippedOlder: number;
+  profileUpdated: boolean;
+  missingPhotoIds: string[];
+}
+
+export interface SyncPhotoBytes {
+  id: string;
+  relPath: string;
+  thumbRelPath: string;
+  mimeType: string;
+  fullBase64: string | null;
+  thumbBase64: string | null;
 }
 
 export interface ProfilesRegistry {

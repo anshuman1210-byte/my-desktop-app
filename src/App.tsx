@@ -5,9 +5,12 @@ import {
   BarChart3,
   ChevronDown,
   ClipboardList,
+  Cloud,
+  CloudOff,
   Database,
   Dumbbell,
   Play,
+  RefreshCw,
   Ruler,
   Search,
   Settings,
@@ -17,6 +20,7 @@ import {
 import { Exercise, ipc } from "./lib/ipc";
 import { formatDuration, initialsFor } from "./lib/units";
 import { useSettingsStore } from "./stores/useSettingsStore";
+import { useSyncStore } from "./stores/useSyncStore";
 import { useTimerStore } from "./stores/useTimerStore";
 import { CommandPalette } from "./components/ui/CommandPalette";
 import { PlateCalcModal } from "./components/ui/PlateCalcModal";
@@ -90,6 +94,15 @@ export default function App() {
     (s) => s.settings?.logger.timerDesktopNotification ?? true,
   );
   const timer = useTimerStore();
+  const syncConfig = useSyncStore((s) => s.config);
+  const syncStatus = useSyncStore((s) => s.status);
+  const syncLastError = useSyncStore((s) => s.lastError);
+  const hydrateSync = useSyncStore((s) => s.hydrate);
+  const syncNow = useSyncStore((s) => s.syncNow);
+  const syncInBackground = useSyncStore((s) => s.syncInBackground);
+  const isCloudSignedIn = Boolean(
+    syncConfig?.accessToken && syncConfig?.userId && syncConfig?.supabaseUrl,
+  );
 
   const bootstrapQuery = useQuery({
     queryKey: ["bootstrap"],
@@ -122,8 +135,28 @@ export default function App() {
       setShowProfileMenu(false);
       queryClient.clear();
       queryClient.invalidateQueries();
+      void syncInBackground(queryClient);
     },
   });
+
+  // Hydrate Cloud Sync config and auto-sync on launch + app foreground resume
+  useEffect(() => {
+    void hydrateSync().then((cfg) => {
+      if (cfg.autoSync && cfg.accessToken && cfg.userId && cfg.supabaseUrl) {
+        void syncInBackground(queryClient);
+      }
+    });
+  }, [hydrateSync, syncInBackground, queryClient]);
+
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") {
+        void syncInBackground(queryClient, 30_000);
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  }, [syncInBackground, queryClient]);
 
   useEffect(() => {
     if (bootstrapQuery.data?.settings) {
@@ -285,17 +318,62 @@ export default function App() {
           </div>
         )}
 
-        {/* SQLite Status Footer */}
+        {/* SQLite & Cloud Sync Status Footer */}
         <div className="border-t border-slate-200 px-4 py-3 dark:border-slate-800/80">
-          <div className="flex items-center gap-2 text-xs">
-            <Database
-              className={`h-3.5 w-3.5 ${
-                bootstrapQuery.isSuccess ? "text-emerald-500" : "text-amber-500"
-              }`}
-            />
-            <span className="font-medium text-slate-700 dark:text-slate-300">
-              {bootstrapQuery.isSuccess ? "SQLite WAL Ready" : "Connecting..."}
+          <div className="flex items-center justify-between gap-2 text-xs">
+            <span className="flex items-center gap-2">
+              <Database
+                className={`h-3.5 w-3.5 ${
+                  bootstrapQuery.isSuccess ? "text-emerald-500" : "text-amber-500"
+                }`}
+              />
+              <span className="font-medium text-slate-700 dark:text-slate-300">
+                {bootstrapQuery.isSuccess ? "SQLite WAL Ready" : "Connecting..."}
+              </span>
             </span>
+            <button
+              type="button"
+              onClick={() => {
+                if (isCloudSignedIn) {
+                  void syncNow(queryClient, { silent: true });
+                } else {
+                  setActiveNav("settings");
+                }
+              }}
+              title={
+                isCloudSignedIn
+                  ? syncLastError
+                    ? `Cloud sync error: ${syncLastError} (click to retry)`
+                    : syncStatus === "syncing"
+                      ? "Syncing with Supabase..."
+                      : "Cloud Sync connected — click to Sync Now"
+                  : "Set up Supabase Cloud Sync in Settings"
+              }
+              className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-medium transition ${
+                syncStatus === "syncing"
+                  ? "bg-blue-500/15 text-blue-500"
+                  : syncStatus === "error"
+                    ? "bg-rose-500/15 text-rose-500"
+                    : isCloudSignedIn
+                      ? "bg-emerald-500/10 text-emerald-500 hover:bg-emerald-500/20"
+                      : "text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+              }`}
+            >
+              {syncStatus === "syncing" ? (
+                <RefreshCw className="h-3 w-3 animate-spin" />
+              ) : isCloudSignedIn ? (
+                <Cloud className="h-3 w-3" />
+              ) : (
+                <CloudOff className="h-3 w-3" />
+              )}
+              {syncStatus === "syncing"
+                ? "Sync"
+                : syncStatus === "error"
+                  ? "Retry"
+                  : isCloudSignedIn
+                    ? "Synced"
+                    : "Cloud"}
+            </button>
           </div>
           {bootstrapQuery.data && (
             <p className="mt-1 text-[11px] text-slate-500">
@@ -317,6 +395,27 @@ export default function App() {
             <span className="text-sm font-bold tracking-tight">IronLog</span>
           </div>
           <div className="flex items-center gap-1.5">
+            {isCloudSignedIn && (
+              <button
+                type="button"
+                onClick={() => void syncNow(queryClient, { silent: true })}
+                aria-label="Sync Now"
+                title={syncLastError ?? "Sync with Supabase"}
+                className={`flex h-9 w-9 items-center justify-center rounded-lg border transition ${
+                  syncStatus === "error"
+                    ? "border-rose-500/40 bg-rose-500/10 text-rose-500"
+                    : syncStatus === "syncing"
+                      ? "border-blue-500/40 bg-blue-500/10 text-blue-500"
+                      : "border-slate-200 bg-slate-50 text-emerald-500 dark:border-slate-800 dark:bg-[#0B0E14]"
+                }`}
+              >
+                {syncStatus === "syncing" ? (
+                  <RefreshCw className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Cloud className="h-4 w-4" />
+                )}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setShowPalette(true)}

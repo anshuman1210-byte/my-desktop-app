@@ -480,6 +480,7 @@ pub fn exercise_archive(db: State<'_, Database>, exercise_id: String) -> AppResu
 
         if usage_count == 0 {
             conn.execute("DELETE FROM exercises WHERE id = ?1", params![exercise_id])?;
+            crate::commands::sync::record_tombstone(conn, "exercise", &exercise_id)?;
         } else {
             conn.execute(
                 "UPDATE exercises SET is_archived = 1, updated_at = ?1 WHERE id = ?2",

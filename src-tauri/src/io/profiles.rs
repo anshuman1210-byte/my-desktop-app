@@ -21,6 +21,8 @@ pub struct UserProfile {
     pub experience_level: String, // "beginner" | "intermediate" | "advanced"
     pub weekly_target_workouts: u32,
     pub created_at: String,
+    #[serde(default)]
+    pub updated_at: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -71,6 +73,7 @@ impl ProfilesStore {
     }
 
     fn default_registry() -> ProfilesRegistry {
+        let now = Utc::now().to_rfc3339();
         ProfilesRegistry {
             active_profile_id: DEFAULT_PROFILE_ID.to_string(),
             profiles: vec![UserProfile {
@@ -81,7 +84,8 @@ impl ProfilesStore {
                 training_goal: "hypertrophy".to_string(),
                 experience_level: "intermediate".to_string(),
                 weekly_target_workouts: 4,
-                created_at: Utc::now().to_rfc3339(),
+                created_at: now.clone(),
+                updated_at: now,
             }],
         }
     }
@@ -102,6 +106,19 @@ impl ProfilesStore {
             .lock()
             .map_err(|_| AppError::Internal("Profiles mutex poisoned".to_string()))?;
         Ok(self.profile_dir(&guard.active_profile_id))
+    }
+
+    pub fn active_profile(&self) -> AppResult<UserProfile> {
+        let guard = self
+            .registry
+            .lock()
+            .map_err(|_| AppError::Internal("Profiles mutex poisoned".to_string()))?;
+        guard
+            .profiles
+            .iter()
+            .find(|p| p.id == guard.active_profile_id)
+            .cloned()
+            .ok_or_else(|| AppError::NotFound("Active profile not found".to_string()))
     }
 
     pub fn list(&self) -> AppResult<ProfilesRegistry> {
@@ -126,6 +143,7 @@ impl ProfilesStore {
             return Err(AppError::Validation("Profile name is required".to_string()));
         }
 
+        let now = Utc::now().to_rfc3339();
         let profile = UserProfile {
             id: Uuid::now_v7().to_string(),
             name: trimmed,
@@ -138,7 +156,8 @@ impl ProfilesStore {
             training_goal,
             experience_level,
             weekly_target_workouts: weekly_target_workouts.clamp(1, 14),
-            created_at: Utc::now().to_rfc3339(),
+            created_at: now.clone(),
+            updated_at: now,
         };
 
         let mut guard = self
@@ -173,6 +192,41 @@ impl ProfilesStore {
         target.training_goal = updated.training_goal;
         target.experience_level = updated.experience_level;
         target.weekly_target_workouts = updated.weekly_target_workouts.clamp(1, 14);
+        target.updated_at = Utc::now().to_rfc3339();
+
+        let result = target.clone();
+        Self::write_atomic(&self.registry_path, &guard)?;
+        Ok(result)
+    }
+
+    pub fn update_with_timestamp(&self, updated: UserProfile) -> AppResult<UserProfile> {
+        let trimmed = updated.name.trim().to_string();
+        if trimmed.is_empty() {
+            return Err(AppError::Validation("Profile name is required".to_string()));
+        }
+
+        let mut guard = self
+            .registry
+            .lock()
+            .map_err(|_| AppError::Internal("Profiles mutex poisoned".to_string()))?;
+
+        let target = guard
+            .profiles
+            .iter_mut()
+            .find(|p| p.id == updated.id)
+            .ok_or_else(|| AppError::NotFound(format!("Profile {} not found", updated.id)))?;
+
+        target.name = trimmed;
+        target.avatar_color = updated.avatar_color;
+        target.bio = updated.bio.trim().to_string();
+        target.training_goal = updated.training_goal;
+        target.experience_level = updated.experience_level;
+        target.weekly_target_workouts = updated.weekly_target_workouts.clamp(1, 14);
+        target.updated_at = if updated.updated_at.trim().is_empty() {
+            Utc::now().to_rfc3339()
+        } else {
+            updated.updated_at
+        };
 
         let result = target.clone();
         Self::write_atomic(&self.registry_path, &guard)?;

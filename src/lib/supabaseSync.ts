@@ -1,0 +1,661 @@
+import {
+  AppSettings,
+  CloudSyncConfig,
+  ipc,
+  SyncEntityRecord,
+  SyncProfilePayload,
+  UserProfile,
+} from "./ipc";
+
+const PHOTO_BUCKET = "ironlog-photos";
+
+export interface AuthSessionResponse {
+  access_token?: string;
+  refresh_token?: string;
+  expires_in?: number;
+  expires_at?: number;
+  user?: {
+    id: string;
+    email?: string;
+  };
+  error_description?: string;
+  msg?: string;
+  message?: string;
+}
+
+interface RemoteProfileRow {
+  user_id: string;
+  profile_id: string;
+  name: string;
+  avatar_color: string;
+  bio: string;
+  training_goal: UserProfile["trainingGoal"];
+  experience_level: UserProfile["experienceLevel"];
+  weekly_target_workouts: number;
+  settings: AppSettings;
+  updated_at: string;
+  server_updated_at?: string;
+}
+
+interface RemoteEntityRow {
+  user_id: string;
+  profile_id: string;
+  entity_type: SyncEntityRecord["entityType"];
+  entity_id: string;
+  payload: Record<string, unknown>;
+  updated_at: string;
+  deleted_at: string | null;
+  server_updated_at: string;
+}
+
+export interface SyncRunSummary {
+  pulledUpserts: number;
+  pulledDeletes: number;
+  pushedEntities: number;
+  photosUploaded: number;
+  photosDownloaded: number;
+  profileUpdated: boolean;
+  syncedAt: string;
+}
+
+function normalizeUrl(url: string): string {
+  return url.trim().replace(/\/+$/, "");
+}
+
+function extractApiError(data: unknown, fallback: string): string {
+  if (data && typeof data === "object") {
+    const obj = data as Record<string, unknown>;
+    for (const key of ["error_description", "msg", "message", "hint", "details"]) {
+      if (typeof obj[key] === "string" && obj[key]) {
+        return obj[key] as string;
+      }
+    }
+  }
+  return fallback;
+}
+
+function base64ToUint8Array(base64: string): Uint8Array {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+function uint8ArrayToBase64(bytes: Uint8Array): string {
+  let binary = "";
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const slice = bytes.subarray(i, i + chunkSize);
+    binary += String.fromCharCode(...slice);
+  }
+  return btoa(binary);
+}
+
+function uploadedPhotosKey(userId: string, profileId: string): string {
+  return `ironlog_uploaded_photos_v1:${userId}:${profileId}`;
+}
+
+function readUploadedPhotoSet(userId: string, profileId: string): Set<string> {
+  try {
+    const raw = localStorage.getItem(uploadedPhotosKey(userId, profileId));
+    if (!raw) return new Set();
+    const arr = JSON.parse(raw);
+    return Array.isArray(arr) ? new Set(arr.filter((v): v is string => typeof v === "string")) : new Set();
+  } catch {
+    return new Set();
+  }
+}
+
+function writeUploadedPhotoSet(userId: string, profileId: string, set: Set<string>) {
+  try {
+    localStorage.setItem(uploadedPhotosKey(userId, profileId), JSON.stringify([...set]));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function maxIso(a: string | null, b: string | null): string | null {
+  if (!a) return b;
+  if (!b) return a;
+  return new Date(a).getTime() >= new Date(b).getTime() ? a : b;
+}
+
+// ============================================================
+// SUPABASE AUTH
+// ============================================================
+export async function signUpSupabase(
+  supabaseUrl: string,
+  anonKey: string,
+  email: string,
+  password: string,
+  currentConfig: CloudSyncConfig,
+): Promise<{ config: CloudSyncConfig; needsEmailConfirmation: boolean }> {
+  const baseUrl = normalizeUrl(supabaseUrl);
+  const res = await fetch(`${baseUrl}/auth/v1/signup`, {
+    method: "POST",
+    headers: {
+      apikey: anonKey.trim(),
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ email: email.trim(), password }),
+  });
+
+  const data = (await res.json().catch(() => ({}))) as AuthSessionResponse;
+  if (!res.ok) {
+    throw new Error(extractApiError(data, `Sign up failed (${res.status})`));
+  }
+
+  const nextConfig: CloudSyncConfig = {
+    ...currentConfig,
+    supabaseUrl: baseUrl,
+    supabaseAnonKey: anonKey.trim(),
+  };
+
+  if (data.access_token && data.user?.id) {
+    nextConfig.accessToken = data.access_token;
+    nextConfig.refreshToken = data.refresh_token ?? null;
+    nextConfig.expiresAt =
+      data.expires_at ?? Math.floor(Date.now() / 1000) + (data.expires_in ?? 3600);
+    nextConfig.userId = data.user.id;
+    nextConfig.userEmail = data.user.email ?? email.trim();
+    const saved = await ipc.saveSyncConfig(nextConfig);
+    return { config: saved, needsEmailConfirmation: false };
+  }
+
+  const saved = await ipc.saveSyncConfig(nextConfig);
+  return { config: saved, needsEmailConfirmation: true };
+}
+
+export async function signInSupabase(
+  supabaseUrl: string,
+  anonKey: string,
+  email: string,
+  password: string,
+  currentConfig: CloudSyncConfig,
+): Promise<CloudSyncConfig> {
+  const baseUrl = normalizeUrl(supabaseUrl);
+  const res = await fetch(`${baseUrl}/auth/v1/token?grant_type=password`, {
+    method: "POST",
+    headers: {
+      apikey: anonKey.trim(),
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ email: email.trim(), password }),
+  });
+
+  const data = (await res.json().catch(() => ({}))) as AuthSessionResponse;
+  if (!res.ok || !data.access_token || !data.user?.id) {
+    throw new Error(extractApiError(data, `Sign in failed (${res.status})`));
+  }
+
+  const nextConfig: CloudSyncConfig = {
+    ...currentConfig,
+    supabaseUrl: baseUrl,
+    supabaseAnonKey: anonKey.trim(),
+    accessToken: data.access_token,
+    refreshToken: data.refresh_token ?? null,
+    expiresAt:
+      data.expires_at ?? Math.floor(Date.now() / 1000) + (data.expires_in ?? 3600),
+    userId: data.user.id,
+    userEmail: data.user.email ?? email.trim(),
+  };
+
+  return ipc.saveSyncConfig(nextConfig);
+}
+
+export async function signOutSupabase(config: CloudSyncConfig): Promise<CloudSyncConfig> {
+  if (config.supabaseUrl && config.supabaseAnonKey && config.accessToken) {
+    try {
+      await fetch(`${normalizeUrl(config.supabaseUrl)}/auth/v1/logout`, {
+        method: "POST",
+        headers: {
+          apikey: config.supabaseAnonKey,
+          Authorization: `Bearer ${config.accessToken}`,
+        },
+      });
+    } catch {
+      // Clear local session even if offline
+    }
+  }
+  return ipc.clearSyncSession();
+}
+
+export async function ensureFreshSession(config: CloudSyncConfig): Promise<CloudSyncConfig> {
+  if (!config.supabaseUrl || !config.supabaseAnonKey || !config.accessToken || !config.userId) {
+    throw new Error("Not signed in to Supabase Cloud Sync");
+  }
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (config.expiresAt && config.expiresAt - nowSec > 60) {
+    return config;
+  }
+
+  if (!config.refreshToken) {
+    return config;
+  }
+
+  const baseUrl = normalizeUrl(config.supabaseUrl);
+  const res = await fetch(`${baseUrl}/auth/v1/token?grant_type=refresh_token`, {
+    method: "POST",
+    headers: {
+      apikey: config.supabaseAnonKey,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ refresh_token: config.refreshToken }),
+  });
+
+  const data = (await res.json().catch(() => ({}))) as AuthSessionResponse;
+  if (!res.ok || !data.access_token) {
+    throw new Error(
+      extractApiError(data, "Supabase session expired. Please sign in again."),
+    );
+  }
+
+  return ipc.saveSyncConfig({
+    ...config,
+    accessToken: data.access_token,
+    refreshToken: data.refresh_token ?? config.refreshToken,
+    expiresAt:
+      data.expires_at ?? Math.floor(Date.now() / 1000) + (data.expires_in ?? 3600),
+    userId: data.user?.id ?? config.userId,
+    userEmail: data.user?.email ?? config.userEmail,
+  });
+}
+
+// ============================================================
+// STORAGE HELPERS (PROGRESS PHOTOS)
+// ============================================================
+async function uploadStorageObject(
+  baseUrl: string,
+  anonKey: string,
+  accessToken: string,
+  objectPath: string,
+  base64: string,
+  mimeType: string,
+): Promise<void> {
+  const bytes = base64ToUint8Array(base64);
+  const res = await fetch(
+    `${baseUrl}/storage/v1/object/${PHOTO_BUCKET}/${objectPath}`,
+    {
+      method: "POST",
+      headers: {
+        apikey: anonKey,
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": mimeType,
+        "x-upsert": "true",
+      },
+      body: bytes as unknown as BodyInit,
+    },
+  );
+  if (!res.ok) {
+    const errBody = await res.json().catch(() => ({}));
+    throw new Error(
+      extractApiError(errBody, `Failed to upload photo (${res.status})`),
+    );
+  }
+}
+
+async function downloadStorageObjectBase64(
+  baseUrl: string,
+  anonKey: string,
+  accessToken: string,
+  objectPath: string,
+): Promise<string | null> {
+  const res = await fetch(
+    `${baseUrl}/storage/v1/object/authenticated/${PHOTO_BUCKET}/${objectPath}`,
+    {
+      method: "GET",
+      headers: {
+        apikey: anonKey,
+        Authorization: `Bearer ${accessToken}`,
+      },
+    },
+  );
+  if (res.status === 404) {
+    return null;
+  }
+  if (!res.ok) {
+    const errBody = await res.json().catch(() => ({}));
+    throw new Error(
+      extractApiError(errBody, `Failed to download photo (${res.status})`),
+    );
+  }
+  const buf = await res.arrayBuffer();
+  return uint8ArrayToBase64(new Uint8Array(buf));
+}
+
+async function deleteStorageObjects(
+  baseUrl: string,
+  anonKey: string,
+  accessToken: string,
+  prefixes: string[],
+): Promise<void> {
+  if (prefixes.length === 0) return;
+  try {
+    await fetch(`${baseUrl}/storage/v1/object/${PHOTO_BUCKET}`, {
+      method: "DELETE",
+      headers: {
+        apikey: anonKey,
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ prefixes }),
+    });
+  } catch {
+    // Best-effort storage cleanup
+  }
+}
+
+// ============================================================
+// TWO-WAY PROFILE SYNC ORCHESTRATOR
+// ============================================================
+export async function runProfileSync(): Promise<SyncRunSummary> {
+  const rawConfig = await ipc.getSyncConfig();
+  const config = await ensureFreshSession(rawConfig);
+
+  const baseUrl = normalizeUrl(config.supabaseUrl);
+  const anonKey = config.supabaseAnonKey;
+  const token = config.accessToken!;
+  const userId = config.userId!;
+
+  const headers = {
+    apikey: anonKey,
+    Authorization: `Bearer ${token}`,
+    "Content-Type": "application/json",
+  };
+
+  // 1. Read local profile snapshot + tombstones + photo manifest
+  const snapshot = await ipc.getSyncSnapshot();
+  const profileId = snapshot.profile.profileId;
+
+  // 2. Pull remote profile row
+  const profRes = await fetch(
+    `${baseUrl}/rest/v1/ironlog_profiles?user_id=eq.${encodeURIComponent(
+      userId,
+    )}&profile_id=eq.${encodeURIComponent(profileId)}&select=*`,
+    { headers },
+  );
+  if (!profRes.ok) {
+    const errBody = await profRes.json().catch(() => ({}));
+    throw new Error(
+      extractApiError(
+        errBody,
+        `Could not query ironlog_profiles (${profRes.status}). Did you run supabase/schema.sql?`,
+      ),
+    );
+  }
+  const remoteProfileRows = (await profRes.json()) as RemoteProfileRow[];
+  const remoteProfileRow = remoteProfileRows[0] ?? null;
+
+  const remoteProfile: SyncProfilePayload | null = remoteProfileRow
+    ? {
+        profileId: remoteProfileRow.profile_id,
+        name: remoteProfileRow.name,
+        avatarColor: remoteProfileRow.avatar_color,
+        bio: remoteProfileRow.bio,
+        trainingGoal: remoteProfileRow.training_goal,
+        experienceLevel: remoteProfileRow.experience_level,
+        weeklyTargetWorkouts: remoteProfileRow.weekly_target_workouts,
+        settings: remoteProfileRow.settings,
+        updatedAt: remoteProfileRow.updated_at,
+      }
+    : null;
+
+  // 3. Pull remote entities incrementally since lastServerCursor
+  const pulledRows: RemoteEntityRow[] = [];
+  let cursor = snapshot.lastServerCursor;
+  const PAGE_SIZE = 500;
+
+  while (true) {
+    const params = new URLSearchParams({
+      user_id: `eq.${userId}`,
+      profile_id: `eq.${profileId}`,
+      select: "user_id,profile_id,entity_type,entity_id,payload,updated_at,deleted_at,server_updated_at",
+      order: "server_updated_at.asc",
+      limit: String(PAGE_SIZE),
+    });
+    if (cursor) {
+      params.append("server_updated_at", `gt.${cursor}`);
+    }
+
+    const entRes = await fetch(`${baseUrl}/rest/v1/ironlog_entities?${params.toString()}`, {
+      headers,
+    });
+    if (!entRes.ok) {
+      const errBody = await entRes.json().catch(() => ({}));
+      throw new Error(
+        extractApiError(
+          errBody,
+          `Could not pull remote entities (${entRes.status})`,
+        ),
+      );
+    }
+
+    const page = (await entRes.json()) as RemoteEntityRow[];
+    if (page.length === 0) break;
+    pulledRows.push(...page);
+    cursor = page[page.length - 1].server_updated_at;
+    if (page.length < PAGE_SIZE) break;
+  }
+
+  // Track remote timestamps so we never push an older local record back over a newer remote one
+  const remoteTsMap = new Map<string, string>();
+  const remoteEntities: SyncEntityRecord[] = pulledRows.map((r) => {
+    const effectiveTs = maxIso(r.updated_at, r.deleted_at) ?? r.updated_at;
+    remoteTsMap.set(`${r.entity_type}:${r.entity_id}`, effectiveTs);
+    return {
+      entityType: r.entity_type,
+      entityId: r.entity_id,
+      payload: r.payload ?? {},
+      updatedAt: r.updated_at,
+      deletedAt: r.deleted_at,
+    };
+  });
+
+  // 4. Apply remote changes locally into SQLite (LWW + tombstones + PR recalc)
+  const applyRes = await ipc.applyRemoteSync({
+    remoteProfile,
+    remoteEntities,
+    newServerCursor: cursor,
+  });
+
+  // 5. Re-read post-merge snapshot and determine what local changes to push
+  const postMerge = await ipc.getSyncSnapshot();
+  const lastSyncMs = snapshot.lastSyncedAt
+    ? new Date(snapshot.lastSyncedAt).getTime() - 10_000 // 10s safety overlap
+    : null;
+
+  const entitiesToPush = postMerge.entities.filter((ent) => {
+    const key = `${ent.entityType}:${ent.entityId}`;
+    const entTs = maxIso(ent.updatedAt, ent.deletedAt) ?? ent.updatedAt;
+    const remoteTs = remoteTsMap.get(key);
+    if (remoteTs && new Date(remoteTs).getTime() >= new Date(entTs).getTime()) {
+      return false;
+    }
+    if (lastSyncMs === null) {
+      return true;
+    }
+    return new Date(entTs).getTime() >= lastSyncMs;
+  });
+
+  let maxServerCursor = cursor;
+  let pushedEntities = 0;
+
+  // Push entities in batches of 100
+  const BATCH_SIZE = 100;
+  for (let i = 0; i < entitiesToPush.length; i += BATCH_SIZE) {
+    const batch = entitiesToPush.slice(i, i + BATCH_SIZE).map((e) => ({
+      user_id: userId,
+      profile_id: profileId,
+      entity_type: e.entityType,
+      entity_id: e.entityId,
+      payload: e.payload,
+      updated_at: e.updatedAt,
+      deleted_at: e.deletedAt,
+    }));
+
+    const pushRes = await fetch(
+      `${baseUrl}/rest/v1/ironlog_entities?on_conflict=user_id,profile_id,entity_type,entity_id`,
+      {
+        method: "POST",
+        headers: {
+          ...headers,
+          Prefer: "resolution=merge-duplicates,return=representation",
+        },
+        body: JSON.stringify(batch),
+      },
+    );
+    if (!pushRes.ok) {
+      const errBody = await pushRes.json().catch(() => ({}));
+      throw new Error(
+        extractApiError(errBody, `Failed to push entities (${pushRes.status})`),
+      );
+    }
+    const pushedRows = (await pushRes.json().catch(() => [])) as RemoteEntityRow[];
+    for (const pr of pushedRows) {
+      maxServerCursor = maxIso(maxServerCursor, pr.server_updated_at);
+    }
+    pushedEntities += batch.length;
+  }
+
+  // Push profile metadata + settings if local is newer than remote (or remote doesn't exist)
+  const shouldPushProfile =
+    !remoteProfile ||
+    new Date(postMerge.profile.updatedAt).getTime() >
+      new Date(remoteProfile.updatedAt).getTime();
+
+  if (shouldPushProfile) {
+    const profPushRes = await fetch(
+      `${baseUrl}/rest/v1/ironlog_profiles?on_conflict=user_id,profile_id`,
+      {
+        method: "POST",
+        headers: {
+          ...headers,
+          Prefer: "resolution=merge-duplicates,return=minimal",
+        },
+        body: JSON.stringify({
+          user_id: userId,
+          profile_id: postMerge.profile.profileId,
+          name: postMerge.profile.name,
+          avatar_color: postMerge.profile.avatarColor,
+          bio: postMerge.profile.bio,
+          training_goal: postMerge.profile.trainingGoal,
+          experience_level: postMerge.profile.experienceLevel,
+          weekly_target_workouts: postMerge.profile.weeklyTargetWorkouts,
+          settings: postMerge.profile.settings,
+          updated_at: postMerge.profile.updatedAt,
+        }),
+      },
+    );
+    if (!profPushRes.ok) {
+      const errBody = await profPushRes.json().catch(() => ({}));
+      throw new Error(
+        extractApiError(errBody, `Failed to push profile (${profPushRes.status})`),
+      );
+    }
+  }
+
+  // 6. Two-way Progress Photos sync via Supabase Storage
+  let photosUploaded = 0;
+  let photosDownloaded = 0;
+  const uploadedSet = readUploadedPhotoSet(userId, profileId);
+  const photoPrefix = `${userId}/${encodeURIComponent(profileId)}`;
+
+  // 6a. Upload local photos that haven't been uploaded yet
+  for (const asset of postMerge.photoAssets) {
+    if (!asset.hasFullFile && !asset.hasThumbFile) continue;
+    const uploadKey = `${asset.id}:${asset.sha256}`;
+    if (uploadedSet.has(uploadKey)) continue;
+
+    const bytesDto = await ipc.readSyncPhotoBytes(asset.id);
+    if (bytesDto.fullBase64) {
+      await uploadStorageObject(
+        baseUrl,
+        anonKey,
+        token,
+        `${photoPrefix}/${bytesDto.relPath}`,
+        bytesDto.fullBase64,
+        bytesDto.mimeType,
+      );
+    }
+    if (bytesDto.thumbBase64 && bytesDto.thumbRelPath !== bytesDto.relPath) {
+      await uploadStorageObject(
+        baseUrl,
+        anonKey,
+        token,
+        `${photoPrefix}/${bytesDto.thumbRelPath}`,
+        bytesDto.thumbBase64,
+        bytesDto.mimeType,
+      );
+    }
+    uploadedSet.add(uploadKey);
+    photosUploaded += 1;
+  }
+
+  // 6b. Download missing local files for synced remote photos
+  const assetById = new Map(postMerge.photoAssets.map((a) => [a.id, a]));
+  for (const missingId of applyRes.missingPhotoIds) {
+    const asset = assetById.get(missingId);
+    if (!asset) continue;
+
+    const fullBase64 = asset.hasFullFile
+      ? null
+      : await downloadStorageObjectBase64(
+          baseUrl,
+          anonKey,
+          token,
+          `${photoPrefix}/${asset.relPath}`,
+        );
+    const thumbBase64 =
+      asset.hasThumbFile || asset.thumbRelPath === asset.relPath
+        ? null
+        : await downloadStorageObjectBase64(
+            baseUrl,
+            anonKey,
+            token,
+            `${photoPrefix}/${asset.thumbRelPath}`,
+          );
+
+    if (fullBase64 || thumbBase64) {
+      await ipc.writeSyncPhotoBytes({
+        relPath: asset.relPath,
+        thumbRelPath: asset.thumbRelPath,
+        fullBase64,
+        thumbBase64: thumbBase64 ?? fullBase64,
+      });
+      uploadedSet.add(`${asset.id}:${asset.sha256}`);
+      photosDownloaded += 1;
+    }
+  }
+
+  // 6c. Clean up remote storage files for newly pushed photo deletions
+  const deletedPhotoPrefixes: string[] = [];
+  for (const ent of entitiesToPush) {
+    if (ent.entityType === "photo" && ent.deletedAt) {
+      for (const ext of ["jpg", "png", "webp"]) {
+        deletedPhotoPrefixes.push(`${photoPrefix}/${ent.entityId}.${ext}`);
+        deletedPhotoPrefixes.push(`${photoPrefix}/thumbs/${ent.entityId}.${ext}`);
+      }
+    }
+  }
+  if (deletedPhotoPrefixes.length > 0) {
+    await deleteStorageObjects(baseUrl, anonKey, token, deletedPhotoPrefixes);
+  }
+
+  writeUploadedPhotoSet(userId, profileId, uploadedSet);
+
+  // 7. Record completion timestamp & monotonic cursor
+  const syncedAt = await ipc.markSyncCompleted(maxServerCursor);
+
+  return {
+    pulledUpserts: applyRes.appliedUpserts,
+    pulledDeletes: applyRes.appliedDeletes,
+    pushedEntities,
+    photosUploaded,
+    photosDownloaded,
+    profileUpdated: applyRes.profileUpdated,
+    syncedAt,
+  };
+}

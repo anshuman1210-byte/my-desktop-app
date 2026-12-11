@@ -1332,6 +1332,7 @@ pub fn workout_delete(db: State<'_, Database>, workout_id: String) -> AppResult<
         };
 
         tx.execute("DELETE FROM workouts WHERE id = ?1", params![workout_id])?;
+        crate::commands::sync::record_tombstone(&tx, "workout", &workout_id)?;
         recalculate_prs_for_exercises(&tx, &affected)?;
         tx.commit()?;
         Ok(())

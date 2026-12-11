@@ -157,6 +157,11 @@ pub fn measurement_create_metric(
              VALUES (?1, ?2, ?3, ?4, 0, ?5)",
             params![id, name, payload.unit_category, payload.custom_unit, next_order],
         )?;
+        let _ = crate::commands::sync::set_sync_state(
+            conn,
+            &format!("metric_ts:{id}"),
+            &Utc::now().to_rfc3339(),
+        );
 
         Ok(MeasurementMetricDto {
             id,
@@ -192,6 +197,7 @@ pub fn measurement_delete_metric(db: State<'_, Database>, metric_id: String) -> 
             "DELETE FROM measurement_metrics WHERE id = ?1 AND is_builtin = 0",
             params![metric_id],
         )?;
+        crate::commands::sync::record_tombstone(conn, "measurement_metric", &metric_id)?;
         Ok(())
     })
 }
@@ -234,6 +240,7 @@ pub fn measurement_log(
 pub fn measurement_delete(db: State<'_, Database>, id: String) -> AppResult<()> {
     db.with_conn(|conn| {
         conn.execute("DELETE FROM body_measurements WHERE id = ?1", params![id])?;
+        crate::commands::sync::record_tombstone(conn, "measurement", &id)?;
         Ok(())
     })
 }
@@ -323,7 +330,7 @@ pub fn measurement_series(
     })
 }
 
-fn photos_dir(app: &AppHandle) -> AppResult<PathBuf> {
+pub(crate) fn photos_dir(app: &AppHandle) -> AppResult<PathBuf> {
     let dir = app
         .state::<crate::io::profiles::ProfilesStore>()
         .active_profile_dir()?
@@ -333,7 +340,7 @@ fn photos_dir(app: &AppHandle) -> AppResult<PathBuf> {
     Ok(dir)
 }
 
-fn mime_for_rel_path(rel_path: &str, legacy_hint: &str) -> &'static str {
+pub(crate) fn mime_for_rel_path(rel_path: &str, legacy_hint: &str) -> &'static str {
     if rel_path.ends_with(".png") || legacy_hint == "image/png" {
         "image/png"
     } else if rel_path.ends_with(".webp") || legacy_hint == "image/webp" {
@@ -501,6 +508,7 @@ pub fn photo_delete(app: AppHandle, db: State<'_, Database>, id: String) -> AppR
             .ok();
 
         conn.execute("DELETE FROM progress_photos WHERE id = ?1", params![id])?;
+        crate::commands::sync::record_tombstone(conn, "photo", &id)?;
         Ok(found)
     })?;
 
@@ -605,7 +613,7 @@ fn sha256_hex(data: &[u8]) -> String {
 // ============================================================
 const B64_TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
-fn encode_base64(input: &[u8]) -> String {
+pub(crate) fn encode_base64(input: &[u8]) -> String {
     let mut out = String::with_capacity(((input.len() + 2) / 3) * 4);
     for chunk in input.chunks(3) {
         let b0 = chunk[0] as u32;
@@ -629,7 +637,7 @@ fn encode_base64(input: &[u8]) -> String {
     out
 }
 
-fn decode_base64(input: &str) -> Option<Vec<u8>> {
+pub(crate) fn decode_base64(input: &str) -> Option<Vec<u8>> {
     let mut lut = [255u8; 256];
     for (i, &c) in B64_TABLE.iter().enumerate() {
         lut[c as usize] = i as u8;

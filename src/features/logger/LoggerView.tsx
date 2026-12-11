@@ -48,6 +48,7 @@ import {
   parseWeightToKg,
 } from "../../lib/units";
 import { useSettingsStore } from "../../stores/useSettingsStore";
+import { useSyncStore } from "../../stores/useSyncStore";
 import { useTimerStore } from "../../stores/useTimerStore";
 import { ExercisePickerModal } from "../../components/ui/ExercisePickerModal";
 import { ConfirmDialog } from "../../components/ui/ConfirmDialog";
@@ -1138,6 +1139,7 @@ export function LoggerView() {
             setShowFinishModal(false);
             setFinishSummary(summary);
             queryClient.setQueryData(["activeWorkout"], null);
+            void useSyncStore.getState().syncInBackground(queryClient);
           }}
         />
       )}

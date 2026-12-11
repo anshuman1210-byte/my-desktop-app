@@ -9,6 +9,7 @@ use serde::Deserialize;
 use crate::error::{AppError, AppResult};
 
 const MIGRATION_0001_INIT: &str = include_str!("migrations/0001_init.sql");
+const MIGRATION_0002_CLOUD_SYNC: &str = include_str!("migrations/0002_cloud_sync.sql");
 const SEED_CATALOG_JSON: &str = include_str!("seed_exercises.json");
 
 struct DbInner {
@@ -202,7 +203,10 @@ impl Database {
             ",
         )?;
 
-        let migrations: &[(i64, &str, &str)] = &[(1, "0001_init", MIGRATION_0001_INIT)];
+        let migrations: &[(i64, &str, &str)] = &[
+            (1, "0001_init", MIGRATION_0001_INIT),
+            (2, "0002_cloud_sync", MIGRATION_0002_CLOUD_SYNC),
+        ];
 
         for (version, name, sql) in migrations {
             let applied: i64 = conn.query_row(

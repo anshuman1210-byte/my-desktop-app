@@ -324,6 +324,7 @@ pub fn routine_folder_upsert(
 pub fn routine_folder_delete(db: State<'_, Database>, id: String) -> AppResult<()> {
     db.with_conn(|conn| {
         conn.execute("DELETE FROM routine_folders WHERE id = ?1", params![id])?;
+        crate::commands::sync::record_tombstone(conn, "routine_folder", &id)?;
         Ok(())
     })
 }
@@ -554,6 +555,7 @@ pub fn routine_duplicate(
 pub fn routine_delete(db: State<'_, Database>, id: String) -> AppResult<()> {
     db.with_conn(|conn| {
         conn.execute("DELETE FROM routines WHERE id = ?1", params![id])?;
+        crate::commands::sync::record_tombstone(conn, "routine", &id)?;
         Ok(())
     })
 }

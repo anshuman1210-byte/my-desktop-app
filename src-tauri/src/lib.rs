@@ -7,6 +7,7 @@ mod io;
 use tauri::Manager;
 
 use crate::db::Database;
+use crate::io::cloud_sync::CloudSyncStore;
 use crate::io::profiles::ProfilesStore;
 use crate::io::settings::SettingsStore;
 
@@ -33,10 +34,13 @@ pub fn run() {
                 .expect("failed to initialize IronLog SQLite database");
             let settings_store = SettingsStore::load_or_create(&settings_path)
                 .expect("failed to load IronLog settings.json");
+            let cloud_sync_store = CloudSyncStore::load_or_create(&app_data_dir)
+                .expect("failed to load IronLog cloud_sync.json");
 
             app.manage(profiles_store);
             app.manage(database);
             app.manage(settings_store);
+            app.manage(cloud_sync_store);
             Ok(())
         })
         .on_window_event(|_window, _event| {
@@ -123,6 +127,14 @@ pub fn run() {
             commands::profiles::profile_switch,
             commands::profiles::profile_delete,
             commands::profiles::profile_get_stats,
+            commands::sync::sync_config_get,
+            commands::sync::sync_config_save,
+            commands::sync::sync_config_clear_session,
+            commands::sync::sync_get_snapshot,
+            commands::sync::sync_apply_remote,
+            commands::sync::sync_mark_completed,
+            commands::sync::sync_read_photo_bytes,
+            commands::sync::sync_write_photo_bytes,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
