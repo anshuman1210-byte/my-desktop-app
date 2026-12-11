@@ -747,6 +747,42 @@ export function LoggerView() {
                 </button>
               ))}
             </span>
+            {active.routineId && settings && (
+              <span className="inline-flex items-center gap-1 sm:border-l sm:border-slate-200 sm:pl-3 dark:sm:border-slate-700">
+                <span className="text-[10px] text-slate-400">Prev:</span>
+                {(["overall", "routine"] as const).map((mode) => {
+                  const activeMode = settings.logger.previousSetMode ?? "overall";
+                  return (
+                    <button
+                      key={mode}
+                      type="button"
+                      onClick={() => {
+                        if (activeMode === mode) return;
+                        void saveSettings({
+                          ...settings,
+                          logger: { ...settings.logger, previousSetMode: mode },
+                        }).then(() => {
+                          queryClient.invalidateQueries({ queryKey: ["activeWorkout"] });
+                          useSyncStore.getState().scheduleSync(queryClient);
+                        });
+                      }}
+                      title={
+                        mode === "routine"
+                          ? "Show previous sets from the last time you ran this specific routine"
+                          : "Show previous sets from the last time you did each exercise overall"
+                      }
+                      className={`rounded px-1.5 py-0.5 text-[10px] font-semibold transition ${
+                        activeMode === mode
+                          ? "bg-blue-600 text-white"
+                          : "bg-slate-100 text-slate-500 hover:text-slate-900 dark:bg-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
+                      }`}
+                    >
+                      {mode === "routine" ? "Routine" : "Overall"}
+                    </button>
+                  );
+                })}
+              </span>
+            )}
           </div>
         </div>
 
@@ -1115,29 +1151,74 @@ export function LoggerView() {
             </div>
 
             {/* Progressive Overload Target Bar */}
-            {(lastTopGhost || ex.bestWeightKg || ex.bestE1rmKg) && (
-              <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
-                {lastTopGhost && (
-                  <span className="rounded-md bg-slate-100 px-2 py-0.5 dark:bg-[#0B0E14]">
-                    Last Top:{" "}
-                    <strong className="text-slate-700 dark:text-slate-200">
-                      {formatWeight(lastTopGhost.weightKg, exUnit)} × {lastTopGhost.reps}
-                    </strong>
-                  </span>
-                )}
-                {ex.bestWeightKg !== null && ex.bestWeightKg > 0 && (
-                  <span className="inline-flex items-center gap-1 rounded-md bg-amber-500/10 px-2 py-0.5 text-amber-600 dark:text-amber-400">
-                    <Trophy className="h-3 w-3" />
-                    PR: <strong>{formatWeight(ex.bestWeightKg, exUnit)}</strong>
-                  </span>
-                )}
-                {ex.bestE1rmKg !== null && ex.bestE1rmKg > 0 && (
-                  <span className="rounded-md bg-blue-500/10 px-2 py-0.5 text-blue-600 dark:text-blue-400">
-                    Best e1RM: <strong>{formatWeight(ex.bestE1rmKg, exUnit)}</strong>
-                  </span>
-                )}
-              </div>
-            )}
+            {(() => {
+              const workingSets = ex.sets.filter((s) => s.setType !== "warmup");
+              const targetedSets = workingSets.filter(
+                (s) => s.targetRepsMin != null || s.targetRepsMax != null,
+              );
+              const firstTarget = targetedSets[0];
+              const targetRangeLabel = firstTarget
+                ? firstTarget.targetRepsMin != null &&
+                  firstTarget.targetRepsMax != null &&
+                  firstTarget.targetRepsMin !== firstTarget.targetRepsMax
+                  ? `${firstTarget.targetRepsMin}–${firstTarget.targetRepsMax} reps`
+                  : `${firstTarget.targetRepsMax ?? firstTarget.targetRepsMin} reps`
+                : null;
+              const ceilingSets = workingSets.filter((s) => s.targetRepsMax != null);
+              const readyToProgress =
+                ceilingSets.length > 0 &&
+                ceilingSets.every(
+                  (s) =>
+                    s.isCompleted &&
+                    s.reps != null &&
+                    s.targetRepsMax != null &&
+                    s.reps >= s.targetRepsMax,
+                );
+              const nextBump = exUnit === "lb" ? "+5 lb" : "+2.5 kg";
+
+              if (
+                !lastTopGhost &&
+                !ex.bestWeightKg &&
+                !ex.bestE1rmKg &&
+                !targetRangeLabel
+              ) {
+                return null;
+              }
+
+              return (
+                <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
+                  {targetRangeLabel && (
+                    <span className="rounded-md bg-violet-500/10 px-2 py-0.5 font-medium text-violet-500 dark:text-violet-400">
+                      Target: <strong>{targetRangeLabel}</strong>
+                    </span>
+                  )}
+                  {readyToProgress && (
+                    <span className="rounded-md bg-emerald-500/15 px-2 py-0.5 font-semibold text-emerald-600 dark:text-emerald-400">
+                      ↑ Rep ceiling hit — try {nextBump} next time
+                    </span>
+                  )}
+                  {lastTopGhost && (
+                    <span className="rounded-md bg-slate-100 px-2 py-0.5 dark:bg-[#0B0E14]">
+                      Last Top:{" "}
+                      <strong className="text-slate-700 dark:text-slate-200">
+                        {formatWeight(lastTopGhost.weightKg, exUnit)} × {lastTopGhost.reps}
+                      </strong>
+                    </span>
+                  )}
+                  {ex.bestWeightKg !== null && ex.bestWeightKg > 0 && (
+                    <span className="inline-flex items-center gap-1 rounded-md bg-amber-500/10 px-2 py-0.5 text-amber-600 dark:text-amber-400">
+                      <Trophy className="h-3 w-3" />
+                      PR: <strong>{formatWeight(ex.bestWeightKg, exUnit)}</strong>
+                    </span>
+                  )}
+                  {ex.bestE1rmKg !== null && ex.bestE1rmKg > 0 && (
+                    <span className="rounded-md bg-blue-500/10 px-2 py-0.5 text-blue-600 dark:text-blue-400">
+                      Best e1RM: <strong>{formatWeight(ex.bestE1rmKg, exUnit)}</strong>
+                    </span>
+                  )}
+                </div>
+              );
+            })()}
 
             {(() => {
               const pinnedVal = settings?.pinnedExerciseNotes?.[ex.exerciseId] ?? "";
@@ -1287,7 +1368,12 @@ export function LoggerView() {
                                   ...e,
                                   sets: e.sets.map((s) =>
                                     s.id === updated.id
-                                      ? { ...updated, previous: s.previous }
+                                      ? {
+                                          ...updated,
+                                          previous: s.previous,
+                                          targetRepsMin: s.targetRepsMin,
+                                          targetRepsMax: s.targetRepsMax,
+                                        }
                                       : s,
                                   ),
                                 }
@@ -1711,6 +1797,16 @@ export function SetRowEditor({
 
   const badge = SET_TYPE_BADGE[setRow.setType];
   const ghostLabel = formatGhostLabel(setRow.previous, exerciseType, unit, distanceUnit);
+  const repsPlaceholder =
+    setRow.targetRepsMin != null &&
+    setRow.targetRepsMax != null &&
+    setRow.targetRepsMin !== setRow.targetRepsMax
+      ? `${setRow.targetRepsMin}-${setRow.targetRepsMax}`
+      : setRow.targetRepsMax != null
+        ? String(setRow.targetRepsMax)
+        : setRow.targetRepsMin != null
+          ? String(setRow.targetRepsMin)
+          : "0";
   const isLivePr =
     setRow.isCompleted &&
     setRow.setType !== "warmup" &&
@@ -1771,7 +1867,7 @@ export function SetRowEditor({
                 void persist();
               }}
               onKeyDown={handleInputKeyDown}
-              placeholder="0"
+              placeholder={repsPlaceholder}
               className="w-full rounded-md border border-slate-200 bg-slate-50 px-1.5 py-2 text-base font-medium text-slate-900 focus:border-blue-500 focus:outline-none sm:px-2 md:py-1 md:text-xs dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
             />
           </div>
@@ -1851,7 +1947,7 @@ export function SetRowEditor({
                   void persist();
                 }}
                 onKeyDown={handleInputKeyDown}
-                placeholder="0"
+                placeholder={repsPlaceholder}
                 className="w-full rounded-md border border-slate-200 bg-slate-50 px-1.5 py-2 text-base font-medium text-slate-900 focus:border-blue-500 focus:outline-none sm:px-2 md:py-1 md:text-xs dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
               />
             </div>

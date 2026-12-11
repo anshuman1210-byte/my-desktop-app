@@ -41,6 +41,8 @@ pub struct WorkoutSetDto {
     pub set_volume_kg: Option<f64>,
     pub is_completed: bool,
     pub previous: Option<GhostSetDto>,
+    pub target_reps_min: Option<i64>,
+    pub target_reps_max: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -125,6 +127,14 @@ pub struct UpsertWorkoutSetPayload {
 }
 
 fn load_workout_detail(conn: &Connection, workout_id: &str) -> AppResult<WorkoutDetailDto> {
+    load_workout_detail_with_opts(conn, workout_id, false)
+}
+
+fn load_workout_detail_with_opts(
+    conn: &Connection,
+    workout_id: &str,
+    prefer_routine_previous: bool,
+) -> AppResult<WorkoutDetailDto> {
     let (
         id,
         routine_id,
@@ -238,8 +248,51 @@ fn load_workout_detail(conn: &Connection, workout_id: &str) -> AppResult<Workout
             }
         }
 
-        // 2. Batched ghost sets for all exercises in this workout (latest completed session per exercise)
+        // 2. Batched ghost sets for all exercises in this workout
+        // When `prefer_routine_previous` is enabled and workout was launched from a routine,
+        // prefer the latest completed session of that same routine, falling back to overall history.
         let mut ghosts_by_ex: HashMap<String, HashMap<i64, GhostSetDto>> = HashMap::new();
+        if prefer_routine_previous {
+            if let Some(ref rid) = routine_id {
+                let mut rg_stmt = conn.prepare(
+                    "WITH latest_we AS (
+                         SELECT we.exercise_id, we.id AS we_id,
+                                ROW_NUMBER() OVER (PARTITION BY we.exercise_id ORDER BY w.started_at DESC) AS rn
+                         FROM workout_exercises we
+                         JOIN workouts w ON w.id = we.workout_id
+                         WHERE we.exercise_id IN (
+                             SELECT DISTINCT exercise_id FROM workout_exercises WHERE workout_id = ?1
+                         )
+                           AND w.status = 'completed'
+                           AND w.routine_id = ?2
+                           AND w.id != ?1
+                     )
+                     SELECT lw.exercise_id, ws.set_index, ws.weight_kg, ws.reps,
+                            ws.duration_seconds, ws.distance_meters, ws.rpe
+                     FROM latest_we lw
+                     JOIN workout_sets ws ON ws.workout_exercise_id = lw.we_id
+                     WHERE lw.rn = 1 AND ws.is_completed = 1
+                     ORDER BY ws.set_index ASC",
+                )?;
+                let rows = rg_stmt.query_map(params![id, rid], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, i64>(1)?,
+                        GhostSetDto {
+                            weight_kg: r.get(2)?,
+                            reps: r.get(3)?,
+                            duration_seconds: r.get(4)?,
+                            distance_meters: r.get(5)?,
+                            rpe: r.get(6)?,
+                        },
+                    ))
+                })?;
+                for r in rows {
+                    let (ex_id, set_idx, ghost) = r?;
+                    ghosts_by_ex.entry(ex_id).or_default().insert(set_idx, ghost);
+                }
+            }
+        }
         {
             let mut g_stmt = conn.prepare(
                 "WITH latest_we AS (
@@ -275,7 +328,37 @@ fn load_workout_detail(conn: &Connection, workout_id: &str) -> AppResult<Workout
             })?;
             for r in rows {
                 let (ex_id, set_idx, ghost) = r?;
-                ghosts_by_ex.entry(ex_id).or_default().insert(set_idx, ghost);
+                let entry = ghosts_by_ex.entry(ex_id).or_default();
+                entry.entry(set_idx).or_insert(ghost);
+            }
+        }
+
+        // 2b. Routine rep-range targets when launched from a routine
+        let mut targets_by_ex: HashMap<String, HashMap<i64, (Option<i64>, Option<i64>)>> =
+            HashMap::new();
+        if let Some(ref rid) = routine_id {
+            let mut t_stmt = conn.prepare(
+                "SELECT re.exercise_id, rs.set_index, rs.target_reps_min, rs.target_reps_max
+                 FROM routine_sets rs
+                 JOIN routine_exercises re ON re.id = rs.routine_exercise_id
+                 WHERE re.routine_id = ?1
+                 ORDER BY re.sort_order ASC, rs.set_index ASC",
+            )?;
+            let rows = t_stmt.query_map(params![rid], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, Option<i64>>(2)?,
+                    r.get::<_, Option<i64>>(3)?,
+                ))
+            })?;
+            for r in rows {
+                let (ex_id, set_idx, rmin, rmax) = r?;
+                targets_by_ex
+                    .entry(ex_id)
+                    .or_default()
+                    .entry(set_idx)
+                    .or_insert((rmin, rmax));
             }
         }
 
@@ -299,6 +382,11 @@ fn load_workout_detail(conn: &Connection, workout_id: &str) -> AppResult<Workout
                     .get(&ex_id)
                     .and_then(|m| m.get(&set_index))
                     .cloned();
+                let (target_reps_min, target_reps_max) = targets_by_ex
+                    .get(&ex_id)
+                    .and_then(|m| m.get(&set_index))
+                    .copied()
+                    .unwrap_or((None, None));
                 Ok((
                     we_id.clone(),
                     WorkoutSetDto {
@@ -316,6 +404,8 @@ fn load_workout_detail(conn: &Connection, workout_id: &str) -> AppResult<Workout
                         set_volume_kg: row.get(12)?,
                         is_completed: row.get::<_, i64>(13)? != 0,
                         previous,
+                        target_reps_min,
+                        target_reps_max,
                     },
                 ))
             })?;
@@ -413,12 +503,27 @@ fn refresh_completed_workout_if_needed(
 }
 
 #[tauri::command]
-pub fn workout_get(db: State<'_, Database>, workout_id: String) -> AppResult<WorkoutDetailDto> {
-    db.with_conn(|conn| load_workout_detail(conn, &workout_id))
+pub fn workout_get(
+    db: State<'_, Database>,
+    settings_store: State<'_, SettingsStore>,
+    workout_id: String,
+) -> AppResult<WorkoutDetailDto> {
+    let prefer_routine = settings_store
+        .get()
+        .map(|s| s.logger.previous_set_mode == "routine")
+        .unwrap_or(false);
+    db.with_conn(|conn| load_workout_detail_with_opts(conn, &workout_id, prefer_routine))
 }
 
 #[tauri::command]
-pub fn workout_get_active(db: State<'_, Database>) -> AppResult<Option<WorkoutDetailDto>> {
+pub fn workout_get_active(
+    db: State<'_, Database>,
+    settings_store: State<'_, SettingsStore>,
+) -> AppResult<Option<WorkoutDetailDto>> {
+    let prefer_routine = settings_store
+        .get()
+        .map(|s| s.logger.previous_set_mode == "routine")
+        .unwrap_or(false);
     db.with_conn(|conn| {
         let active_id: Option<String> = conn
             .query_row(
@@ -429,7 +534,11 @@ pub fn workout_get_active(db: State<'_, Database>) -> AppResult<Option<WorkoutDe
             .optional()?;
 
         match active_id {
-            Some(id) => Ok(Some(load_workout_detail(conn, &id)?)),
+            Some(id) => Ok(Some(load_workout_detail_with_opts(
+                conn,
+                &id,
+                prefer_routine,
+            )?)),
             None => Ok(None),
         }
     })
@@ -1104,6 +1213,8 @@ pub fn workout_upsert_set(
             set_volume_kg: set_volume,
             is_completed: payload.is_completed,
             previous: None,
+            target_reps_min: None,
+            target_reps_max: None,
         })
     })
 }

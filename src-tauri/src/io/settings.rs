@@ -23,6 +23,10 @@ pub struct AnalyticsSettings {
     pub week_starts_on: String,       // "monday" | "sunday"
 }
 
+fn default_previous_set_mode() -> String {
+    "overall".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LoggerSettings {
@@ -32,6 +36,8 @@ pub struct LoggerSettings {
     pub timer_desktop_notification: bool,
     pub show_rpe_column: bool,
     pub keep_screen_awake: bool,
+    #[serde(default = "default_previous_set_mode")]
+    pub previous_set_mode: String, // "overall" | "routine"
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -89,6 +95,7 @@ impl Default for AppSettings {
                 timer_desktop_notification: true,
                 show_rpe_column: true,
                 keep_screen_awake: false,
+                previous_set_mode: default_previous_set_mode(),
             },
             plate_calculator: PlateCalculatorSettings {
                 bar_weight_kg: 20.0,

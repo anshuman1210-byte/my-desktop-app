@@ -19,6 +19,7 @@ export interface LoggerSettings {
   timerDesktopNotification: boolean;
   showRpeColumn: boolean;
   keepScreenAwake: boolean;
+  previousSetMode?: "overall" | "routine";
 }
 
 export interface PlateCalculatorSettings {
@@ -222,6 +223,8 @@ export interface WorkoutSet {
   setVolumeKg: number | null;
   isCompleted: boolean;
   previous: GhostSet | null;
+  targetRepsMin?: number | null;
+  targetRepsMax?: number | null;
 }
 
 export interface WorkoutExercise {
