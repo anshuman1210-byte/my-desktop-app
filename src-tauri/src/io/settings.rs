@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -60,6 +61,8 @@ pub struct AppSettings {
     pub logger: LoggerSettings,
     pub plate_calculator: PlateCalculatorSettings,
     pub backup: BackupSettings,
+    #[serde(default)]
+    pub weekly_schedule: HashMap<String, Vec<String>>,
 }
 
 impl Default for AppSettings {
@@ -96,6 +99,7 @@ impl Default for AppSettings {
                 retention_count: 14,
                 custom_export_dir: None,
             },
+            weekly_schedule: HashMap::new(),
         }
     }
 }

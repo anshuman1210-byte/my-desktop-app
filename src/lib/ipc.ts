@@ -42,6 +42,7 @@ export interface AppSettings {
   logger: LoggerSettings;
   plateCalculator: PlateCalculatorSettings;
   backup: BackupSettings;
+  weeklySchedule?: Record<string, string[]>;
 }
 
 export interface BootstrapInfo {

@@ -12,6 +12,7 @@ import {
   Play,
   Plus,
   Save,
+  Sparkles,
   Trash2,
   X,
 } from "lucide-react";
@@ -32,6 +33,12 @@ import {
   parseDurationInput,
   parseWeightToKg,
 } from "../../lib/units";
+import {
+  buildSaveRoutinePayload,
+  PROGRAM_TEMPLATES,
+  ProgramTemplate,
+  WEEKDAYS,
+} from "../../lib/programTemplates";
 import { useSettingsStore } from "../../stores/useSettingsStore";
 import { useSyncStore } from "../../stores/useSyncStore";
 import { ExercisePickerModal } from "../../components/ui/ExercisePickerModal";
@@ -51,10 +58,14 @@ export function RoutinesView({
   onStartWorkout: (routineId: string) => void;
 }) {
   const queryClient = useQueryClient();
+  const settings = useSettingsStore((s) => s.settings);
+  const saveSettings = useSettingsStore((s) => s.save);
   const [selectedFolder, setSelectedFolder] = useState<string | "all">("all");
   const [editingRoutine, setEditingRoutine] = useState<RoutineDetail | "new" | null>(
     null,
   );
+  const [showTemplates, setShowTemplates] = useState(false);
+  const [installingProgramId, setInstallingProgramId] = useState<string | null>(null);
   const [newFolderName, setNewFolderName] = useState("");
   const [showFolderInput, setShowFolderInput] = useState(false);
   const [renamingFolder, setRenamingFolder] = useState<{
@@ -126,6 +137,54 @@ export function RoutinesView({
     setEditingRoutine(detail);
   };
 
+  const weeklySchedule = settings?.weeklySchedule ?? {};
+
+  const toggleRoutineDay = async (routineId: string, dayIndex: number) => {
+    if (!settings) return;
+    const key = String(dayIndex);
+    const current = weeklySchedule[key] ?? [];
+    const nextDayList = current.includes(routineId)
+      ? current.filter((id) => id !== routineId)
+      : [...current, routineId];
+    const nextSchedule: Record<string, string[]> = {
+      ...weeklySchedule,
+      [key]: nextDayList,
+    };
+    if (nextDayList.length === 0) {
+      delete nextSchedule[key];
+    }
+    await saveSettings({ ...settings, weeklySchedule: nextSchedule });
+    useSyncStore.getState().scheduleSync(queryClient);
+  };
+
+  const handleInstallProgram = async (program: ProgramTemplate) => {
+    setInstallingProgramId(program.id);
+    try {
+      const folder = await ipc.upsertRoutineFolder(null, program.folderName);
+      const nextSchedule: Record<string, string[]> = { ...weeklySchedule };
+      for (const tpl of program.routines) {
+        const saved = await ipc.saveRoutine(buildSaveRoutinePayload(tpl, folder.id));
+        for (const dayIdx of tpl.defaultDays) {
+          const key = String(dayIdx);
+          const list = nextSchedule[key] ?? [];
+          if (!list.includes(saved.id)) {
+            nextSchedule[key] = [...list, saved.id];
+          }
+        }
+      }
+      if (settings) {
+        await saveSettings({ ...settings, weeklySchedule: nextSchedule });
+      }
+      queryClient.invalidateQueries({ queryKey: ["routines"] });
+      queryClient.invalidateQueries({ queryKey: ["bootstrap"] });
+      setSelectedFolder(folder.id);
+      setShowTemplates(false);
+      useSyncStore.getState().scheduleSync(queryClient);
+    } finally {
+      setInstallingProgramId(null);
+    }
+  };
+
   if (editingRoutine) {
     return (
       <RoutineEditor
@@ -160,7 +219,14 @@ export function RoutinesView({
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            onClick={() => setShowTemplates(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-blue-500/40 bg-blue-500/10 px-3 py-2 text-sm font-medium text-blue-600 hover:bg-blue-500/20 dark:text-blue-400"
+          >
+            <Sparkles className="h-4 w-4" />
+            Program Templates
+          </button>
           <button
             onClick={() => setShowFolderInput((v) => !v)}
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
@@ -301,13 +367,22 @@ export function RoutinesView({
           <p className="mt-1 max-w-sm text-xs text-slate-500">
             Build reusable templates with target sets, rep ranges, and rest timers to speed up your training sessions.
           </p>
-          <button
-            onClick={() => setEditingRoutine("new")}
-            className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-500"
-          >
-            <Plus className="h-4 w-4" />
-            Create Your First Routine
-          </button>
+          <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5">
+            <button
+              onClick={() => setShowTemplates(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-blue-500/40 bg-blue-500/10 px-4 py-2 text-sm font-medium text-blue-600 hover:bg-blue-500/20 dark:text-blue-400"
+            >
+              <Sparkles className="h-4 w-4" />
+              Browse Starter Programs
+            </button>
+            <button
+              onClick={() => setEditingRoutine("new")}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-500"
+            >
+              <Plus className="h-4 w-4" />
+              Create Custom Routine
+            </button>
+          </div>
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
@@ -372,17 +447,125 @@ export function RoutinesView({
                     )}
                   </ul>
                 )}
+                {/* Weekly Split Day Pills */}
+                <div className="mt-4 flex items-center justify-between gap-1.5 border-t border-slate-100 pt-3 dark:border-slate-800/70">
+                  <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                    Schedule
+                  </span>
+                  <div className="flex items-center gap-1">
+                    {WEEKDAYS.map((d) => {
+                      const activeDay = (weeklySchedule[String(d.dayIndex)] ?? []).includes(
+                        routine.id,
+                      );
+                      return (
+                        <button
+                          key={d.dayIndex}
+                          type="button"
+                          onClick={() => void toggleRoutineDay(routine.id, d.dayIndex)}
+                          title={`Schedule ${routine.name} on ${d.short}`}
+                          className={`flex h-6 w-6 items-center justify-center rounded-md text-[10px] font-bold transition ${
+                            activeDay
+                              ? "bg-blue-600 text-white"
+                              : "bg-slate-100 text-slate-500 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-400 dark:hover:bg-slate-700"
+                          }`}
+                        >
+                          {d.letter}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
               </div>
 
               <button
                 onClick={() => onStartWorkout(routine.id)}
-                className="mt-5 inline-flex w-full items-center justify-center gap-2 rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium text-white transition hover:bg-blue-500"
+                className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium text-white transition hover:bg-blue-500"
               >
                 <Play className="h-4 w-4" />
                 Start Workout
               </button>
             </div>
           ))}
+        </div>
+      )}
+
+      {showTemplates && (
+        <div
+          onClick={() => !installingProgramId && setShowTemplates(false)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="flex max-h-[85dvh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-[#131822]"
+          >
+            <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4 dark:border-slate-800">
+              <div>
+                <h2 className="flex items-center gap-2 text-base font-semibold text-slate-900 dark:text-slate-100">
+                  <Sparkles className="h-4 w-4 text-blue-500" />
+                  Starter Program Templates
+                </h2>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  Install a complete split with folders, exercises, target sets, and weekly schedule in one click.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowTemplates(false)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="grid flex-1 grid-cols-1 gap-3.5 overflow-y-auto p-5 sm:grid-cols-2">
+              {PROGRAM_TEMPLATES.map((prog) => {
+                const installing = installingProgramId === prog.id;
+                return (
+                  <div
+                    key={prog.id}
+                    className="flex flex-col justify-between rounded-xl border border-slate-200 bg-slate-50 p-4 dark:border-slate-800 dark:bg-[#0B0E14]"
+                  >
+                    <div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="rounded-full bg-blue-500/15 px-2 py-0.5 text-[10px] font-semibold text-blue-500">
+                          {prog.tag}
+                        </span>
+                        <span className="text-[11px] font-medium text-slate-500">
+                          {prog.daysPerWeek}
+                        </span>
+                      </div>
+                      <h3 className="mt-2 text-sm font-bold text-slate-900 dark:text-slate-100">
+                        {prog.name}
+                      </h3>
+                      <p className="mt-1 text-xs leading-relaxed text-slate-500">
+                        {prog.description}
+                      </p>
+                      <div className="mt-3 flex flex-wrap gap-1">
+                        {prog.routines.map((rt) => (
+                          <span
+                            key={rt.name}
+                            className="rounded-md bg-white px-2 py-0.5 text-[11px] font-medium text-slate-600 dark:bg-[#131822] dark:text-slate-300"
+                          >
+                            {rt.name}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={installingProgramId !== null}
+                      onClick={() => void handleInstallProgram(prog)}
+                      className="mt-4 w-full rounded-lg bg-blue-600 py-2 text-xs font-semibold text-white hover:bg-blue-500 disabled:opacity-60"
+                    >
+                      {installing
+                        ? "Installing..."
+                        : `Install ${prog.routines.length} Routines`}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
         </div>
       )}
 
