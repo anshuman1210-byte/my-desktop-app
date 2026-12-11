@@ -19,6 +19,7 @@ import {
 } from "recharts";
 import {
   Activity,
+  Award,
   Download,
   Flame,
   HeartPulse,
@@ -105,6 +106,11 @@ export function AnalyticsView() {
   const comparisonQuery = useQuery({
     queryKey: ["analyticsPeriodComparison", days],
     queryFn: () => ipc.getPeriodComparison(days),
+  });
+
+  const strengthQuery = useQuery({
+    queryKey: ["analyticsStrengthStandards"],
+    queryFn: ipc.getStrengthStandards,
   });
 
   const exercisesQuery = useQuery({
@@ -1157,6 +1163,161 @@ export function AnalyticsView() {
           );
         })()}
       </section>
+
+      {/* Strength Standards & Lift Symmetry */}
+      {strengthQuery.data && (
+        <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800/80 dark:bg-[#131822]">
+          {(() => {
+            const st = strengthQuery.data;
+            const tierBadgeCls = (tier: string) => {
+              switch (tier) {
+                case "elite":
+                  return "bg-violet-500/15 text-violet-400";
+                case "advanced":
+                  return "bg-blue-500/15 text-blue-500";
+                case "intermediate":
+                  return "bg-emerald-500/15 text-emerald-500";
+                case "novice":
+                  return "bg-amber-500/15 text-amber-500";
+                default:
+                  return "bg-slate-200/70 text-slate-500 dark:bg-slate-800";
+              }
+            };
+            const barCls = (tier: string) => {
+              switch (tier) {
+                case "elite":
+                  return "bg-violet-500";
+                case "advanced":
+                  return "bg-blue-500";
+                case "intermediate":
+                  return "bg-emerald-500";
+                case "novice":
+                  return "bg-amber-500";
+                default:
+                  return "bg-slate-400";
+              }
+            };
+            return (
+              <>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
+                      <Award className="h-4 w-4 text-violet-500" />
+                      Strength Standards &amp; Lift Symmetry
+                    </h2>
+                    <p className="text-xs text-slate-500">
+                      Bodyweight-relative strength tiers across your core compound lifts.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    {st.bodyweightKg ? (
+                      <span className="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 font-mono text-[11px] font-medium text-slate-600 dark:border-slate-800 dark:bg-[#0B0E14] dark:text-slate-300">
+                        BW: {formatWeight(st.bodyweightKg, unit)}
+                      </span>
+                    ) : (
+                      <span className="rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-[11px] font-medium text-amber-500">
+                        Log Body Weight in Body tab to unlock BW tiers
+                      </span>
+                    )}
+                    {st.overallScore > 0 && (
+                      <span
+                        className={`rounded-full px-2.5 py-1 text-[11px] font-bold capitalize ${tierBadgeCls(st.overallTier)}`}
+                      >
+                        Score {st.overallScore}/100 · {st.overallTier}
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                <div className="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                  {st.lifts.map((lift) => (
+                    <div
+                      key={lift.exerciseId}
+                      className="rounded-lg border border-slate-200/80 bg-slate-50 p-3 dark:border-slate-800 dark:bg-[#0B0E14]"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="truncate text-xs font-semibold text-slate-800 dark:text-slate-100">
+                          {lift.exerciseName}
+                        </span>
+                        <span
+                          className={`rounded-full px-2 py-0.5 text-[10px] font-semibold capitalize ${tierBadgeCls(lift.tier)}`}
+                        >
+                          {lift.tier}
+                        </span>
+                      </div>
+                      <div className="mt-1.5 flex items-baseline justify-between font-mono text-xs">
+                        <span className="font-bold text-slate-900 dark:text-slate-100">
+                          {lift.bestE1rmKg != null
+                            ? `${formatWeight(lift.bestE1rmKg, unit)} e1RM`
+                            : "Not logged yet"}
+                        </span>
+                        {lift.bwRatio != null && (
+                          <span className="text-[11px] text-slate-500">
+                            {lift.bwRatio}× BW
+                          </span>
+                        )}
+                      </div>
+                      <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
+                        <div
+                          className={`h-full rounded-full ${barCls(lift.tier)}`}
+                          style={{ width: `${lift.tierProgressPct}%` }}
+                        />
+                      </div>
+                      <div className="mt-1 text-[10px] text-slate-500">
+                        {lift.nextTier && lift.nextTierKg != null
+                          ? `Next (${lift.nextTier}): ${formatWeight(lift.nextTierKg, unit)}`
+                          : lift.tier === "elite"
+                            ? "Elite tier achieved!"
+                            : "Log this lift + body weight to rank"}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                {st.ratios.length > 0 && (
+                  <div className="mt-4 rounded-xl border border-slate-200/80 bg-slate-50 p-3.5 dark:border-slate-800 dark:bg-[#0B0E14]">
+                    <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                      Compound Symmetry Ratios
+                    </div>
+                    <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+                      {st.ratios.map((r) => (
+                        <div
+                          key={r.label}
+                          className="flex items-center justify-between rounded-lg border border-slate-200/70 bg-white px-3 py-2 text-xs dark:border-slate-800 dark:bg-[#131822]"
+                        >
+                          <div>
+                            <div className="font-semibold text-slate-800 dark:text-slate-100">
+                              {r.label}
+                            </div>
+                            <div className="text-[10px] text-slate-400">
+                              Ideal {Math.round(r.idealMin * 100)}–
+                              {Math.round(r.idealMax * 100)}%
+                            </div>
+                          </div>
+                          <div className="text-right">
+                            <div className="font-mono font-bold text-slate-900 dark:text-slate-100">
+                              {Math.round(r.actualRatio * 100)}%
+                            </div>
+                            <span
+                              className={`text-[10px] font-semibold capitalize ${
+                                r.status === "balanced"
+                                  ? "text-emerald-500"
+                                  : "text-amber-500"
+                              }`}
+                            >
+                              {r.status}
+                            </span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </>
+            );
+          })()}
+        </section>
+      )}
 
       {/* Exercise Progression Deep-Dive */}
       <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800/80 dark:bg-[#131822]">

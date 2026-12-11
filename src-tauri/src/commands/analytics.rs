@@ -1125,3 +1125,223 @@ pub fn analytics_period_comparison(
         })
     })
 }
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StrengthLiftRatingDto {
+    pub exercise_id: String,
+    pub exercise_name: String,
+    pub category: String,
+    pub best_e1rm_kg: Option<f64>,
+    pub bw_ratio: Option<f64>,
+    pub tier: String,
+    pub next_tier: Option<String>,
+    pub next_tier_kg: Option<f64>,
+    pub tier_progress_pct: u32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiftSymmetryRatioDto {
+    pub label: String,
+    pub actual_ratio: f64,
+    pub ideal_min: f64,
+    pub ideal_max: f64,
+    pub status: String, // "balanced" | "low" | "high"
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StrengthStandardsDto {
+    pub bodyweight_kg: Option<f64>,
+    pub overall_score: u32,
+    pub overall_tier: String,
+    pub lifts: Vec<StrengthLiftRatingDto>,
+    pub ratios: Vec<LiftSymmetryRatioDto>,
+}
+
+/// Evaluates a bodyweight-relative ratio against [novice, intermediate, advanced, elite] cutoffs.
+/// Returns (tier_name, next_tier_name, next_tier_ratio, progress_pct_in_tier, score_0_to_100).
+fn evaluate_strength_tier(
+    ratio: f64,
+    cutoffs: [f64; 4],
+) -> (&'static str, Option<&'static str>, Option<f64>, u32, f64) {
+    let [nov, int, adv, eli] = cutoffs;
+    if ratio < nov {
+        let pct = ((ratio / nov).clamp(0.0, 1.0) * 100.0).round() as u32;
+        let score = (ratio / nov).clamp(0.0, 1.0) * 25.0;
+        ("untrained", Some("novice"), Some(nov), pct, score)
+    } else if ratio < int {
+        let pct = (((ratio - nov) / (int - nov)).clamp(0.0, 1.0) * 100.0).round() as u32;
+        let score = 25.0 + ((ratio - nov) / (int - nov)).clamp(0.0, 1.0) * 25.0;
+        ("novice", Some("intermediate"), Some(int), pct, score)
+    } else if ratio < adv {
+        let pct = (((ratio - int) / (adv - int)).clamp(0.0, 1.0) * 100.0).round() as u32;
+        let score = 50.0 + ((ratio - int) / (adv - int)).clamp(0.0, 1.0) * 25.0;
+        ("intermediate", Some("advanced"), Some(adv), pct, score)
+    } else if ratio < eli {
+        let pct = (((ratio - adv) / (eli - adv)).clamp(0.0, 1.0) * 100.0).round() as u32;
+        let score = 75.0 + ((ratio - adv) / (eli - adv)).clamp(0.0, 1.0) * 25.0;
+        ("advanced", Some("elite"), Some(eli), pct, score)
+    } else {
+        ("elite", None, None, 100, 100.0)
+    }
+}
+
+#[tauri::command]
+pub fn analytics_strength_standards(
+    db: State<'_, Database>,
+) -> AppResult<StrengthStandardsDto> {
+    db.with_conn(|conn| {
+        let bodyweight_kg: Option<f64> = conn
+            .query_row(
+                "SELECT value_canonical FROM body_measurements
+                 WHERE metric_id = 'body_weight'
+                 ORDER BY recorded_at DESC
+                 LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+
+        // Canonical big-6 compound lifts: (id, fallback_name, category, [novice, intermediate, advanced, elite] BW multipliers)
+        let benchmarks: [(&str, &str, &str, [f64; 4]); 6] = [
+            ("ex-barbell-bench-press", "Bench Press (Barbell)", "push", [0.75, 1.10, 1.45, 1.85]),
+            ("ex-barbell-back-squat", "Back Squat (Barbell)", "squat", [1.00, 1.40, 1.85, 2.35]),
+            ("ex-conventional-deadlift", "Deadlift (Conventional)", "hinge", [1.25, 1.75, 2.25, 2.80]),
+            ("ex-overhead-press-barbell", "Overhead Press (Barbell)", "push", [0.50, 0.70, 0.95, 1.20]),
+            ("ex-barbell-bent-over-row", "Bent-Over Row (Barbell)", "pull", [0.65, 0.95, 1.25, 1.55]),
+            ("ex-pull-up", "Pull-Up", "pull", [1.00, 1.20, 1.45, 1.75]),
+        ];
+
+        let mut best_map: HashMap<String, f64> = HashMap::new();
+        {
+            let mut stmt = conn.prepare(
+                "SELECT we.exercise_id,
+                        MAX(CASE WHEN COALESCE(ws.reps, 0) <= 15 THEN ws.e1rm_kg ELSE ws.effective_weight_kg END)
+                 FROM workout_sets ws
+                 JOIN workout_exercises we ON ws.workout_exercise_id = we.id
+                 JOIN workouts w ON we.workout_id = w.id
+                 WHERE w.status = 'completed'
+                   AND ws.is_completed = 1
+                   AND ws.set_type != 'warmup'
+                   AND we.exercise_id IN (
+                     'ex-barbell-bench-press',
+                     'ex-barbell-back-squat',
+                     'ex-conventional-deadlift',
+                     'ex-overhead-press-barbell',
+                     'ex-barbell-bent-over-row',
+                     'ex-pull-up'
+                   )
+                 GROUP BY we.exercise_id",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, Option<f64>>(1)?))
+            })?;
+            for r in rows {
+                let (ex_id, val) = r?;
+                if let Some(v) = val {
+                    if v > 0.0 {
+                        best_map.insert(ex_id, round2(v));
+                    }
+                }
+            }
+        }
+
+        let mut lifts = Vec::with_capacity(benchmarks.len());
+        let mut score_sum = 0.0_f64;
+        let mut score_count = 0_u32;
+
+        for (ex_id, fallback_name, category, cutoffs) in benchmarks {
+            let best_e1rm_kg = best_map.get(ex_id).copied();
+            let (bw_ratio, tier, next_tier, next_tier_kg, tier_progress_pct) =
+                match (best_e1rm_kg, bodyweight_kg.filter(|&bw| bw > 20.0)) {
+                    (Some(e1rm), Some(bw)) => {
+                        let ratio = round2(e1rm / bw);
+                        let (t, nt, nt_ratio, pct, sc) = evaluate_strength_tier(ratio, cutoffs);
+                        score_sum += sc;
+                        score_count += 1;
+                        (
+                            Some(ratio),
+                            t.to_string(),
+                            nt.map(String::from),
+                            nt_ratio.map(|r| round2(r * bw)),
+                            pct,
+                        )
+                    }
+                    _ => (None, "unrated".to_string(), None, None, 0),
+                };
+
+            lifts.push(StrengthLiftRatingDto {
+                exercise_id: ex_id.to_string(),
+                exercise_name: fallback_name.to_string(),
+                category: category.to_string(),
+                best_e1rm_kg,
+                bw_ratio,
+                tier,
+                next_tier,
+                next_tier_kg,
+                tier_progress_pct,
+            });
+        }
+
+        let overall_score = if score_count > 0 {
+            (score_sum / (score_count as f64)).round().clamp(0.0, 100.0) as u32
+        } else {
+            0
+        };
+        let overall_tier = if score_count == 0 {
+            "unrated"
+        } else if overall_score >= 95 {
+            "elite"
+        } else if overall_score >= 75 {
+            "advanced"
+        } else if overall_score >= 50 {
+            "intermediate"
+        } else if overall_score >= 25 {
+            "novice"
+        } else {
+            "untrained"
+        }
+        .to_string();
+
+        // Lift symmetry ratios (when both lifts are logged)
+        let mut ratios = Vec::new();
+        let ratio_specs: [(&str, &str, &str, f64, f64); 4] = [
+            ("Bench : Squat", "ex-barbell-bench-press", "ex-barbell-back-squat", 0.65, 0.85),
+            ("Squat : Deadlift", "ex-barbell-back-squat", "ex-conventional-deadlift", 0.72, 0.92),
+            ("OHP : Bench", "ex-overhead-press-barbell", "ex-barbell-bench-press", 0.55, 0.72),
+            ("Row : Bench", "ex-barbell-bent-over-row", "ex-barbell-bench-press", 0.75, 1.00),
+        ];
+        for (label, num_id, den_id, ideal_min, ideal_max) in ratio_specs {
+            if let (Some(&num), Some(&den)) = (best_map.get(num_id), best_map.get(den_id)) {
+                if den > 0.0 {
+                    let actual = round2(num / den);
+                    let status = if actual < ideal_min {
+                        "low"
+                    } else if actual > ideal_max {
+                        "high"
+                    } else {
+                        "balanced"
+                    }
+                    .to_string();
+                    ratios.push(LiftSymmetryRatioDto {
+                        label: label.to_string(),
+                        actual_ratio: actual,
+                        ideal_min,
+                        ideal_max,
+                        status,
+                    });
+                }
+            }
+        }
+
+        Ok(StrengthStandardsDto {
+            bodyweight_kg: bodyweight_kg.map(round2),
+            overall_score,
+            overall_tier,
+            lifts,
+            ratios,
+        })
+    })
+}

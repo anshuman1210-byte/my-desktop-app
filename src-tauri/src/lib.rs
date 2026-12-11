@@ -108,6 +108,7 @@ pub fn run() {
             commands::analytics::analytics_muscle_recovery,
             commands::analytics::analytics_cardio_summary,
             commands::analytics::analytics_period_comparison,
+            commands::analytics::analytics_strength_standards,
             commands::measurements::measurement_list_metrics,
             commands::measurements::measurement_create_metric,
             commands::measurements::measurement_delete_metric,

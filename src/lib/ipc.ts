@@ -521,6 +521,8 @@ export const ipc = {
     invoke<CardioAnalytics>("analytics_cardio_summary", { days: days ?? null }),
   getPeriodComparison: (days?: number | null) =>
     invoke<PeriodComparison>("analytics_period_comparison", { days: days ?? null }),
+  getStrengthStandards: () =>
+    invoke<StrengthStandards>("analytics_strength_standards"),
 
   // Measurements & Photos
   listMeasurementMetrics: () =>
@@ -906,6 +908,34 @@ export interface PeriodComparison {
   current: PeriodMetrics;
   previous: PeriodMetrics;
   radar: RadarMusclePoint[];
+}
+
+export interface StrengthLiftRating {
+  exerciseId: string;
+  exerciseName: string;
+  category: "push" | "pull" | "squat" | "hinge";
+  bestE1rmKg: number | null;
+  bwRatio: number | null;
+  tier: "untrained" | "novice" | "intermediate" | "advanced" | "elite" | "unrated";
+  nextTier: string | null;
+  nextTierKg: number | null;
+  tierProgressPct: number;
+}
+
+export interface LiftSymmetryRatio {
+  label: string;
+  actualRatio: number;
+  idealMin: number;
+  idealMax: number;
+  status: "balanced" | "low" | "high";
+}
+
+export interface StrengthStandards {
+  bodyweightKg: number | null;
+  overallScore: number;
+  overallTier: string;
+  lifts: StrengthLiftRating[];
+  ratios: LiftSymmetryRatio[];
 }
 
 export interface ExerciseProgressPoint {
