@@ -592,6 +592,7 @@ export const ipc = {
     invoke<ApplyRemoteSyncResult>("sync_apply_remote", { payload }),
   markSyncCompleted: (newServerCursor: string | null) =>
     invoke<string>("sync_mark_completed", { newServerCursor }),
+  resetSyncCursor: () => invoke<void>("sync_reset_cursor"),
   readSyncPhotoBytes: (photoId: string) =>
     invoke<SyncPhotoBytes>("sync_read_photo_bytes", { photoId }),
   writeSyncPhotoBytes: (payload: {

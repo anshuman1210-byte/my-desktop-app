@@ -38,6 +38,7 @@ interface SyncStoreState {
   ) => Promise<{ needsEmailConfirmation: boolean }>;
   signOut: () => Promise<void>;
   syncNow: (queryClient: QueryClient, opts?: { silent?: boolean }) => Promise<void>;
+  fullResync: (queryClient: QueryClient) => Promise<void>;
   syncInBackground: (queryClient: QueryClient, minIntervalMs?: number) => Promise<void>;
   scheduleSync: (queryClient: QueryClient, delayMs?: number) => void;
 }
@@ -176,6 +177,11 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
       inFlightSync = null;
     });
     return inFlightSync;
+  },
+
+  fullResync: async (queryClient) => {
+    await ipc.resetSyncCursor();
+    await get().syncNow(queryClient);
   },
 
   syncInBackground: async (queryClient, minIntervalMs = 0) => {

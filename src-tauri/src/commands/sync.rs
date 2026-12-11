@@ -1556,6 +1556,17 @@ pub fn sync_mark_completed(
 }
 
 #[tauri::command]
+pub fn sync_reset_cursor(db: State<'_, Database>) -> AppResult<()> {
+    db.with_conn(|conn| {
+        conn.execute(
+            "DELETE FROM sync_state WHERE key IN ('last_server_cursor', 'last_synced_at')",
+            [],
+        )?;
+        Ok(())
+    })
+}
+
+#[tauri::command]
 pub fn sync_read_photo_bytes(
     app: AppHandle,
     db: State<'_, Database>,

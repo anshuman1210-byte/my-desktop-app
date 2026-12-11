@@ -45,6 +45,7 @@ export function CloudSyncCard() {
     signUp,
     signOut,
     syncNow,
+    fullResync,
   } = useSyncStore();
 
   const profilesQuery = useQuery({
@@ -222,6 +223,17 @@ export function CloudSyncCard() {
     }
   };
 
+  const handleFullResync = async () => {
+    setNotice(null);
+    setError(null);
+    try {
+      await fullResync(queryClient);
+      setNotice("Full cloud resync completed from scratch.");
+    } catch (err) {
+      setError(extractErrorMessage(err, "Full resync failed"));
+    }
+  };
+
   const handleToggleAutoSync = async (checked: boolean) => {
     if (!config) return;
     try {
@@ -326,7 +338,7 @@ export function CloudSyncCard() {
                 ({activeProfile?.id ?? "default"}) · {config.supabaseUrl}
               </p>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={() => void handleManualSync()}
@@ -337,6 +349,15 @@ export function CloudSyncCard() {
                   className={`h-3.5 w-3.5 ${status === "syncing" ? "animate-spin" : ""}`}
                 />
                 {status === "syncing" ? "Syncing..." : "Sync Now"}
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleFullResync()}
+                disabled={status === "syncing"}
+                title="Reset sync cursor and pull all cloud data from scratch"
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-600 transition hover:border-blue-500/60 hover:text-blue-500 disabled:opacity-60 dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-300"
+              >
+                Full Resync
               </button>
               <button
                 type="button"

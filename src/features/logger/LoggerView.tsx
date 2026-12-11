@@ -910,8 +910,17 @@ export function LoggerView() {
                   </span>
                 )}
                 {ex.supersetId && (
-                  <span className="rounded bg-violet-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-violet-400">
-                    Superset
+                  <span
+                    title={
+                      active.exercises[idx + 1]?.supersetId === ex.supersetId
+                        ? "Superset — auto rest timer waits until the final exercise in this group"
+                        : "Final exercise in superset — auto rest timer starts after each set"
+                    }
+                    className="rounded bg-violet-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-violet-400"
+                  >
+                    {active.exercises[idx + 1]?.supersetId === ex.supersetId
+                      ? "Superset → next"
+                      : "Superset · rest"}
                   </span>
                 )}
               </div>
@@ -1176,7 +1185,10 @@ export function LoggerView() {
                   restSec={
                     ex.restSeconds ?? settings?.logger.defaultRestSeconds ?? 90
                   }
-                  autoStartRest={settings?.logger.autoStartRestTimer ?? true}
+                  autoStartRest={
+                    (settings?.logger.autoStartRestTimer ?? true) &&
+                    !(ex.supersetId && active.exercises[idx + 1]?.supersetId === ex.supersetId)
+                  }
                   exerciseName={ex.exerciseName}
                   onDelete={() =>
                     deleteSetMut.mutate({

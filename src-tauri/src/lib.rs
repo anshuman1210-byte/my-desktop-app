@@ -136,6 +136,7 @@ pub fn run() {
             commands::sync::sync_get_snapshot,
             commands::sync::sync_apply_remote,
             commands::sync::sync_mark_completed,
+            commands::sync::sync_reset_cursor,
             commands::sync::sync_read_photo_bytes,
             commands::sync::sync_write_photo_bytes,
         ])

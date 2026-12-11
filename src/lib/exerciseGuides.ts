@@ -314,10 +314,6 @@ export const EXERCISE_GUIDES: Record<string, ExerciseGuide> = {
   },
 };
 
-export function getExerciseGifUrl(exerciseId: string): string | null {
-  return exerciseId in EXERCISE_GUIDES ? `/exercises/${exerciseId}.gif` : null;
-}
-
 export function getExerciseGuide(exerciseId: string): ExerciseGuide | null {
   return EXERCISE_GUIDES[exerciseId] ?? null;
 }
