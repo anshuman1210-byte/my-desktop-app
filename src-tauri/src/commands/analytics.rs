@@ -715,3 +715,230 @@ pub fn analytics_muscle_recovery(
         Ok(results)
     })
 }
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CardioWeeklyPointDto {
+    pub week_start: String,
+    pub sessions: i64,
+    pub duration_seconds: i64,
+    pub distance_meters: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CardioSessionItemDto {
+    pub workout_id: String,
+    pub title: String,
+    pub date: String,
+    pub exercise_name: String,
+    pub duration_seconds: i64,
+    pub distance_meters: f64,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CardioAnalyticsDto {
+    pub total_sessions: i64,
+    pub total_duration_seconds: i64,
+    pub total_distance_meters: f64,
+    pub avg_pace_sec_per_km: Option<f64>,
+    pub lifting_sessions: i64,
+    pub cardio_sessions: i64,
+    pub weekly: Vec<CardioWeeklyPointDto>,
+    pub recent_sessions: Vec<CardioSessionItemDto>,
+}
+
+#[tauri::command]
+pub fn analytics_cardio_summary(
+    db: State<'_, Database>,
+    settings_store: State<'_, SettingsStore>,
+    days: Option<i64>,
+) -> AppResult<CardioAnalyticsDto> {
+    let settings = settings_store.get()?;
+    let week_starts_on = settings.analytics.week_starts_on;
+    let cutoff = cutoff_iso(days);
+
+    db.with_conn(|conn| {
+        // Query all completed sets in range and classify as cardio vs lifting
+        let mut stmt = conn.prepare(
+            "SELECT w.id, w.title, w.started_at, w.notes, w.duration_seconds,
+                    e.name, e.exercise_type,
+                    ws.duration_seconds, ws.distance_meters,
+                    CASE
+                      WHEN e.exercise_type IN ('distance_duration', 'duration')
+                        OR EXISTS (
+                          SELECT 1 FROM exercise_muscles em
+                          JOIN muscle_groups mg ON mg.id = em.muscle_group_id
+                          WHERE em.exercise_id = e.id AND mg.region = 'cardio'
+                        )
+                      THEN 1 ELSE 0
+                    END AS is_cardio
+             FROM workout_sets ws
+             JOIN workout_exercises we ON we.id = ws.workout_exercise_id
+             JOIN workouts w ON w.id = we.workout_id
+             JOIN exercises e ON e.id = we.exercise_id
+             WHERE w.status = 'completed'
+               AND ws.is_completed = 1
+               AND (?1 IS NULL OR w.started_at >= ?1)
+             ORDER BY w.started_at DESC, we.sort_order ASC, ws.set_index ASC",
+        )?;
+
+        let rows = stmt.query_map(params![cutoff], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, Option<String>>(3)?,
+                r.get::<_, Option<i64>>(4)?,
+                r.get::<_, String>(5)?,
+                r.get::<_, String>(6)?,
+                r.get::<_, Option<i64>>(7)?,
+                r.get::<_, Option<f64>>(8)?,
+                r.get::<_, i64>(9)? != 0,
+            ))
+        })?;
+
+        let mut lifting_workout_ids: HashSet<String> = HashSet::new();
+        let mut cardio_workout_ids: HashSet<String> = HashSet::new();
+
+        // Per-workout cardio aggregation (preserving newest-first order via Vec + HashMap index)
+        struct CardioAgg {
+            workout_id: String,
+            title: String,
+            started_at: String,
+            notes: Option<String>,
+            workout_dur: i64,
+            primary_exercise: String,
+            set_duration_seconds: i64,
+            distance_meters: f64,
+        }
+        let mut cardio_order: Vec<String> = Vec::new();
+        let mut cardio_map: HashMap<String, CardioAgg> = HashMap::new();
+
+        let mut pace_distance_m = 0.0_f64;
+        let mut pace_duration_s = 0.0_f64;
+
+        for row in rows {
+            let (
+                w_id,
+                w_title,
+                started_at,
+                w_notes,
+                w_dur,
+                ex_name,
+                _ex_type,
+                set_dur,
+                set_dist,
+                is_cardio,
+            ) = row?;
+
+            if !is_cardio {
+                lifting_workout_ids.insert(w_id);
+                continue;
+            }
+
+            cardio_workout_ids.insert(w_id.clone());
+            let d_s = set_dur.unwrap_or(0).max(0);
+            let dist_m = set_dist.unwrap_or(0.0).max(0.0);
+
+            if dist_m >= 100.0 && d_s > 0 {
+                pace_distance_m += dist_m;
+                pace_duration_s += d_s as f64;
+            }
+
+            if let Some(agg) = cardio_map.get_mut(&w_id) {
+                agg.set_duration_seconds += d_s;
+                agg.distance_meters += dist_m;
+            } else {
+                cardio_order.push(w_id.clone());
+                cardio_map.insert(
+                    w_id.clone(),
+                    CardioAgg {
+                        workout_id: w_id,
+                        title: w_title,
+                        started_at,
+                        notes: w_notes,
+                        workout_dur: w_dur.unwrap_or(0).max(0),
+                        primary_exercise: ex_name,
+                        set_duration_seconds: d_s,
+                        distance_meters: dist_m,
+                    },
+                );
+            }
+        }
+
+        let mut total_duration_seconds = 0_i64;
+        let mut total_distance_meters = 0.0_f64;
+        let mut weekly_map: BTreeMap<String, (i64, i64, f64)> = BTreeMap::new();
+        let mut recent_sessions: Vec<CardioSessionItemDto> = Vec::new();
+
+        for w_id in cardio_order {
+            if let Some(agg) = cardio_map.remove(&w_id) {
+                let eff_dur = if agg.set_duration_seconds > 0 {
+                    agg.set_duration_seconds
+                } else {
+                    agg.workout_dur
+                };
+                total_duration_seconds += eff_dur;
+                total_distance_meters += agg.distance_meters;
+
+                if let Ok(dt) = DateTime::parse_from_rfc3339(&agg.started_at) {
+                    let local_date = dt.with_timezone(&Local).date_naive();
+                    let wk = week_start_for(local_date, &week_starts_on)
+                        .format("%Y-%m-%d")
+                        .to_string();
+                    let entry = weekly_map.entry(wk).or_insert((0, 0, 0.0));
+                    entry.0 += 1;
+                    entry.1 += eff_dur;
+                    entry.2 += agg.distance_meters;
+                }
+
+                if recent_sessions.len() < 10 {
+                    recent_sessions.push(CardioSessionItemDto {
+                        workout_id: agg.workout_id,
+                        title: agg.title,
+                        date: agg.started_at,
+                        exercise_name: agg.primary_exercise,
+                        duration_seconds: eff_dur,
+                        distance_meters: round2(agg.distance_meters),
+                        notes: agg.notes,
+                    });
+                }
+            }
+        }
+
+        let weekly = weekly_map
+            .into_iter()
+            .map(|(week_start, (sessions, duration_seconds, distance_meters))| {
+                CardioWeeklyPointDto {
+                    week_start,
+                    sessions,
+                    duration_seconds,
+                    distance_meters: round2(distance_meters),
+                }
+            })
+            .collect();
+
+        let avg_pace_sec_per_km = if pace_distance_m >= 100.0 && pace_duration_s > 0.0 {
+            Some(round2(pace_duration_s / (pace_distance_m / 1000.0)))
+        } else {
+            None
+        };
+
+        let cardio_sessions = cardio_workout_ids.len() as i64;
+        let lifting_sessions = lifting_workout_ids.len() as i64;
+
+        Ok(CardioAnalyticsDto {
+            total_sessions: cardio_sessions,
+            total_duration_seconds,
+            total_distance_meters: round2(total_distance_meters),
+            avg_pace_sec_per_km,
+            lifting_sessions,
+            cardio_sessions,
+            weekly,
+            recent_sessions,
+        })
+    })
+}

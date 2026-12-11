@@ -55,6 +55,7 @@ function invalidateSyncedQueries(queryClient: QueryClient) {
   queryClient.invalidateQueries({ queryKey: ["analyticsOverview"] });
   queryClient.invalidateQueries({ queryKey: ["analyticsMuscles"] });
   queryClient.invalidateQueries({ queryKey: ["analyticsRecovery"] });
+  queryClient.invalidateQueries({ queryKey: ["analyticsCardio"] });
   queryClient.invalidateQueries({ queryKey: ["analyticsExerciseProgress"] });
   queryClient.invalidateQueries({ queryKey: ["analyticsLoggedExercises"] });
   queryClient.invalidateQueries({ queryKey: ["analyticsPrLedger"] });

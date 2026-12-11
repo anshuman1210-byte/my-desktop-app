@@ -505,6 +505,8 @@ export const ipc = {
       limit: params?.limit ?? 100,
     }),
   getMuscleRecovery: () => invoke<MuscleRecovery[]>("analytics_muscle_recovery"),
+  getCardioSummary: (days?: number | null) =>
+    invoke<CardioAnalytics>("analytics_cardio_summary", { days: days ?? null }),
 
   // Measurements & Photos
   listMeasurementMetrics: () =>
@@ -840,6 +842,34 @@ export interface MuscleRecovery {
   recentSets72h: number;
   recoveryPct: number;
   status: "fresh" | "recovering" | "fatigued";
+}
+
+export interface CardioWeeklyPoint {
+  weekStart: string;
+  sessions: number;
+  durationSeconds: number;
+  distanceMeters: number;
+}
+
+export interface CardioSessionItem {
+  workoutId: string;
+  title: string;
+  date: string;
+  exerciseName: string;
+  durationSeconds: number;
+  distanceMeters: number;
+  notes: string | null;
+}
+
+export interface CardioAnalytics {
+  totalSessions: number;
+  totalDurationSeconds: number;
+  totalDistanceMeters: number;
+  avgPaceSecPerKm: number | null;
+  liftingSessions: number;
+  cardioSessions: number;
+  weekly: CardioWeeklyPoint[];
+  recentSessions: CardioSessionItem[];
 }
 
 export interface ExerciseProgressPoint {

@@ -11,7 +11,16 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { Activity, Download, Flame, Search, TrendingUp, Trophy } from "lucide-react";
+import {
+  Activity,
+  Download,
+  Flame,
+  HeartPulse,
+  Search,
+  TrendingUp,
+  Trophy,
+  Watch,
+} from "lucide-react";
 import { ipc } from "../../lib/ipc";
 import {
   downloadOrShareTextFile,
@@ -55,6 +64,7 @@ export function AnalyticsView() {
   const [exerciseSearch, setExerciseSearch] = useState("");
   const [metric, setMetric] = useState<ProgressMetric>("bestE1rmKg");
   const [prCurrentOnly, setPrCurrentOnly] = useState(true);
+  const [cardioMetric, setCardioMetric] = useState<"minutes" | "distance">("minutes");
   const [exportNotice, setExportNotice] = useState<string | null>(null);
 
   const overviewQuery = useQuery({
@@ -70,6 +80,11 @@ export function AnalyticsView() {
   const recoveryQuery = useQuery({
     queryKey: ["analyticsRecovery"],
     queryFn: ipc.getMuscleRecovery,
+  });
+
+  const cardioQuery = useQuery({
+    queryKey: ["analyticsCardio", days],
+    queryFn: () => ipc.getCardioSummary(days),
   });
 
   const exercisesQuery = useQuery({
@@ -122,6 +137,30 @@ export function AnalyticsView() {
 
   const overview = overviewQuery.data;
   const muscles = muscleQuery.data ?? [];
+  const cardio = cardioQuery.data;
+
+  const cardioWeeklyData = useMemo(
+    () =>
+      (cardio?.weekly ?? []).map((w) => ({
+        week: w.weekStart.slice(5),
+        minutes: Math.round((w.durationSeconds / 60) * 10) / 10,
+        distance:
+          distanceUnit === "mi"
+            ? Math.round((w.distanceMeters / 1609.344) * 100) / 100
+            : Math.round((w.distanceMeters / 1000) * 100) / 100,
+        sessions: w.sessions,
+      })),
+    [cardio, distanceUnit],
+  );
+
+  const avgPaceLabel = useMemo(() => {
+    const secPerKm = cardio?.avgPaceSecPerKm;
+    if (!secPerKm || secPerKm <= 0) return "—";
+    const secPerUnit = distanceUnit === "mi" ? secPerKm * 1.609344 : secPerKm;
+    const mins = Math.floor(secPerUnit / 60);
+    const secs = Math.round(secPerUnit % 60);
+    return `${mins}:${String(secs).padStart(2, "0")} /${distanceUnit}`;
+  }, [cardio, distanceUnit]);
 
   const convertVal = (kg: number) => (unit === "lb" ? kgToLb(kg) : Math.round(kg * 10) / 10);
 
@@ -474,6 +513,214 @@ export function AnalyticsView() {
                 );
               })}
           </div>
+        )}
+      </section>
+
+      {/* Cardio & Apple Watch Conditioning */}
+      <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800/80 dark:bg-[#131822]">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
+              <HeartPulse className="h-4 w-4 text-rose-500" />
+              Cardio &amp; Conditioning
+              <span className="inline-flex items-center gap-1 rounded-full bg-rose-500/10 px-2 py-0.5 text-[10px] font-medium text-rose-500">
+                <Watch className="h-2.5 w-2.5" />
+                Apple Watch &amp; Cardio
+              </span>
+            </h2>
+            <p className="text-xs text-slate-500">
+              Weekly cardio volume, pace, and lifting-vs-conditioning balance across logged and Apple Watch workouts.
+            </p>
+          </div>
+          {cardio && cardio.totalSessions > 0 && (
+            <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-xs dark:border-slate-800 dark:bg-[#0B0E14]">
+              <button
+                type="button"
+                onClick={() => setCardioMetric("minutes")}
+                className={`rounded-md px-2.5 py-1 font-medium transition ${
+                  cardioMetric === "minutes"
+                    ? "bg-rose-500 text-white"
+                    : "text-slate-500 hover:text-slate-900 dark:hover:text-slate-200"
+                }`}
+              >
+                Minutes
+              </button>
+              <button
+                type="button"
+                onClick={() => setCardioMetric("distance")}
+                className={`rounded-md px-2.5 py-1 font-medium transition ${
+                  cardioMetric === "distance"
+                    ? "bg-rose-500 text-white"
+                    : "text-slate-500 hover:text-slate-900 dark:hover:text-slate-200"
+                }`}
+              >
+                Distance ({distanceUnit})
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* Lifting vs Cardio Mix Bar */}
+        {cardio && cardio.liftingSessions + cardio.cardioSessions > 0 && (
+          <div className="mt-4 rounded-xl border border-slate-200/80 bg-slate-50 p-3 dark:border-slate-800 dark:bg-[#0B0E14]">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="font-semibold text-slate-700 dark:text-slate-200">
+                Lifting vs. Cardio Session Mix
+              </span>
+              <span className="text-[11px] text-slate-500">
+                <strong className="text-blue-500">{cardio.liftingSessions}</strong> lifting ·{" "}
+                <strong className="text-rose-500">{cardio.cardioSessions}</strong> cardio
+              </span>
+            </div>
+            <div className="mt-2 flex h-2 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
+              {cardio.liftingSessions > 0 && (
+                <div
+                  className="bg-blue-500"
+                  style={{
+                    width: `${(cardio.liftingSessions / (cardio.liftingSessions + cardio.cardioSessions)) * 100}%`,
+                  }}
+                />
+              )}
+              {cardio.cardioSessions > 0 && (
+                <div
+                  className="bg-rose-500"
+                  style={{
+                    width: `${(cardio.cardioSessions / (cardio.liftingSessions + cardio.cardioSessions)) * 100}%`,
+                  }}
+                />
+              )}
+            </div>
+          </div>
+        )}
+
+        {!cardio || cardio.totalSessions === 0 ? (
+          <div className="mt-4">
+            <EmptyChartState message="No cardio sessions in this range yet. Log a run/cycle/row or connect Apple Watch Sync in Settings." />
+          </div>
+        ) : (
+          <>
+            <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
+              <div className="rounded-lg border border-slate-200/80 bg-slate-50 p-3 dark:border-slate-800 dark:bg-[#0B0E14]">
+                <div className="text-[10px] font-semibold tracking-wider text-slate-500 uppercase">
+                  Cardio Sessions
+                </div>
+                <div className="mt-1 font-mono text-lg font-bold text-slate-900 dark:text-slate-100">
+                  {cardio.totalSessions}
+                </div>
+              </div>
+              <div className="rounded-lg border border-slate-200/80 bg-slate-50 p-3 dark:border-slate-800 dark:bg-[#0B0E14]">
+                <div className="text-[10px] font-semibold tracking-wider text-slate-500 uppercase">
+                  Cardio Time
+                </div>
+                <div className="mt-1 font-mono text-lg font-bold text-slate-900 dark:text-slate-100">
+                  {formatDuration(cardio.totalDurationSeconds)}
+                </div>
+              </div>
+              <div className="rounded-lg border border-slate-200/80 bg-slate-50 p-3 dark:border-slate-800 dark:bg-[#0B0E14]">
+                <div className="text-[10px] font-semibold tracking-wider text-slate-500 uppercase">
+                  Total Distance
+                </div>
+                <div className="mt-1 font-mono text-lg font-bold text-rose-500">
+                  {cardio.totalDistanceMeters > 0
+                    ? formatDistance(cardio.totalDistanceMeters, distanceUnit)
+                    : "—"}
+                </div>
+              </div>
+              <div className="rounded-lg border border-slate-200/80 bg-slate-50 p-3 dark:border-slate-800 dark:bg-[#0B0E14]">
+                <div className="text-[10px] font-semibold tracking-wider text-slate-500 uppercase">
+                  Avg Pace
+                </div>
+                <div className="mt-1 font-mono text-lg font-bold text-slate-900 dark:text-slate-100">
+                  {avgPaceLabel}
+                </div>
+              </div>
+            </div>
+
+            <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-12">
+              <div className="h-56 lg:col-span-7">
+                {cardioWeeklyData.length === 0 ? (
+                  <EmptyChartState message="Log cardio sessions to view weekly trends." />
+                ) : (
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart data={cardioWeeklyData}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#1E293B" opacity={0.3} />
+                      <XAxis dataKey="week" tick={{ fontSize: 11, fill: "#64748B" }} />
+                      <YAxis tick={{ fontSize: 11, fill: "#64748B" }} width={44} />
+                      <Tooltip
+                        contentStyle={{
+                          backgroundColor: "#0F172A",
+                          borderColor: "#1E293B",
+                          borderRadius: "0.5rem",
+                          fontSize: "12px",
+                        }}
+                      />
+                      <Bar
+                        dataKey={cardioMetric}
+                        name={
+                          cardioMetric === "minutes"
+                            ? "Duration (min)"
+                            : `Distance (${distanceUnit})`
+                        }
+                        fill="#F43F5E"
+                        radius={[4, 4, 0, 0]}
+                      />
+                    </BarChart>
+                  </ResponsiveContainer>
+                )}
+              </div>
+
+              <div className="space-y-2 lg:col-span-5">
+                <div className="text-[11px] font-semibold tracking-wider text-slate-500 uppercase">
+                  Recent Cardio Sessions
+                </div>
+                <div className="max-h-52 space-y-2 overflow-y-auto pr-1">
+                  {cardio.recentSessions.map((s) => {
+                    const paceStr =
+                      s.distanceMeters >= 100 && s.durationSeconds > 0
+                        ? (() => {
+                            const secPerKm = s.durationSeconds / (s.distanceMeters / 1000);
+                            const secPerU =
+                              distanceUnit === "mi" ? secPerKm * 1.609344 : secPerKm;
+                            return `${Math.floor(secPerU / 60)}:${String(Math.round(secPerU % 60)).padStart(2, "0")}/${distanceUnit}`;
+                          })()
+                        : null;
+                    return (
+                      <div
+                        key={s.workoutId}
+                        className="rounded-lg border border-slate-200/80 bg-slate-50 px-3 py-2 dark:border-slate-800 dark:bg-[#0B0E14]"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="truncate text-xs font-semibold text-slate-800 dark:text-slate-100">
+                            {s.title}
+                          </span>
+                          <span className="shrink-0 text-[10px] text-slate-400">
+                            {new Date(s.date).toLocaleDateString(undefined, {
+                              month: "short",
+                              day: "numeric",
+                            })}
+                          </span>
+                        </div>
+                        <div className="mt-1 flex flex-wrap items-center gap-2 font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                          <span>{formatDuration(s.durationSeconds)}</span>
+                          {s.distanceMeters > 0 && (
+                            <span className="text-rose-500">
+                              {formatDistance(s.distanceMeters, distanceUnit)}
+                            </span>
+                          )}
+                          {paceStr && <span>{paceStr}</span>}
+                        </div>
+                        {s.notes && (
+                          <p className="mt-1 truncate text-[10px] text-slate-400">
+                            {s.notes}
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          </>
         )}
       </section>
 
