@@ -9,7 +9,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { Camera, Columns2, Plus, Ruler, Trash2 } from "lucide-react";
+import { Camera, Columns2, ImagePlus, Plus, Ruler, Trash2 } from "lucide-react";
 import { ipc, MeasurementMetric, ProgressPhoto } from "../../lib/ipc";
 import { cmToIn, inToCm, kgToLb, lbToKg, todayLocalIsoDate } from "../../lib/units";
 import { useSettingsStore } from "../../stores/useSettingsStore";
@@ -526,6 +526,7 @@ async function compressImageWithThumb(
 function PhotosPanel() {
   const queryClient = useQueryClient();
   const fileRef = useRef<HTMLInputElement>(null);
+  const cameraRef = useRef<HTMLInputElement>(null);
   const [pose, setPose] = useState<"front" | "side" | "back" | "other">("front");
   const [date, setDate] = useState(() => todayLocalIsoDate());
   const [compareIds, setCompareIds] = useState<[string | null, string | null]>([
@@ -606,7 +607,19 @@ function PhotosPanel() {
           />
         </div>
 
-        <div>
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            ref={cameraRef}
+            type="file"
+            accept="image/*"
+            capture="environment"
+            className="hidden"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) savePhotoMut.mutate(f);
+              e.target.value = "";
+            }}
+          />
           <input
             ref={fileRef}
             type="file"
@@ -619,12 +632,22 @@ function PhotosPanel() {
             }}
           />
           <button
-            onClick={() => fileRef.current?.click()}
+            type="button"
+            onClick={() => cameraRef.current?.click()}
             disabled={savePhotoMut.isPending}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-500"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-500 md:hidden"
           >
             <Camera className="h-4 w-4" />
-            {savePhotoMut.isPending ? "Saving Locally..." : "Add Local Photo"}
+            {savePhotoMut.isPending ? "Saving..." : "Take Photo"}
+          </button>
+          <button
+            type="button"
+            onClick={() => fileRef.current?.click()}
+            disabled={savePhotoMut.isPending}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 md:border-transparent md:bg-blue-600 md:text-white md:hover:bg-blue-500 dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-200 md:dark:bg-blue-600 md:dark:text-white"
+          >
+            <ImagePlus className="h-4 w-4" />
+            {savePhotoMut.isPending ? "Saving..." : "Upload Photo"}
           </button>
         </div>
       </div>
