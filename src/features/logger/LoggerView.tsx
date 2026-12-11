@@ -572,13 +572,27 @@ export function LoggerView() {
             }}
             className="w-full bg-transparent text-lg font-bold text-slate-900 focus:outline-none dark:text-slate-100"
           />
-          <div className="mt-1 flex flex-wrap items-center gap-4 text-xs text-slate-500">
+          <div className="mt-1 flex flex-wrap items-center gap-3 text-xs text-slate-500">
             <span className="inline-flex items-center gap-1 font-medium text-blue-500">
               <Clock className="h-3.5 w-3.5" />
               {formatDuration(elapsedSeconds)}
             </span>
             <span>Volume: {formatVolume(liveStats.volumeKg, unit)}</span>
             <span>Sets: {liveStats.workingSets}</span>
+            <span className="inline-flex items-center gap-1 border-l border-slate-200 pl-3 dark:border-slate-700">
+              <Timer className="h-3 w-3 text-slate-400" />
+              {[60, 90, 120, 180].map((sec) => (
+                <button
+                  key={sec}
+                  type="button"
+                  onClick={() => timer.start(sec, "Manual Rest")}
+                  title={`Start ${sec}s rest timer`}
+                  className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600 transition hover:bg-blue-600 hover:text-white dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-blue-600"
+                >
+                  {sec >= 120 ? `${sec / 60}m` : `${sec}s`}
+                </button>
+              ))}
+            </span>
           </div>
         </div>
 
@@ -611,37 +625,55 @@ export function LoggerView() {
 
       {/* Live Rest Timer Banner */}
       {timer.isRunning && (
-        <div className="flex items-center justify-between rounded-xl border border-blue-500/30 bg-blue-600/10 px-4 py-3">
-          <div className="flex items-center gap-3">
-            <Timer className="h-5 w-5 text-blue-500" />
-            <div>
-              <div className="text-sm font-bold text-blue-600 dark:text-blue-400">
-                Rest: {formatDuration(timer.remainingSeconds)}
+        <div className="overflow-hidden rounded-xl border border-blue-500/30 bg-blue-600/10">
+          <div className="flex items-center justify-between px-4 py-3">
+            <div className="flex items-center gap-3">
+              <Timer className="h-5 w-5 text-blue-500" />
+              <div>
+                <div className="text-sm font-bold text-blue-600 dark:text-blue-400">
+                  Rest: {formatDuration(timer.remainingSeconds)}
+                </div>
+                {timer.label && (
+                  <div className="text-[11px] text-slate-500">{timer.label}</div>
+                )}
               </div>
-              {timer.label && (
-                <div className="text-[11px] text-slate-500">{timer.label}</div>
-              )}
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                onClick={() => timer.adjust(-15)}
+                className="rounded-md bg-white/80 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-white dark:bg-slate-800 dark:text-slate-200"
+              >
+                -15s
+              </button>
+              <button
+                onClick={() => timer.adjust(15)}
+                className="rounded-md bg-white/80 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-white dark:bg-slate-800 dark:text-slate-200"
+              >
+                +15s
+              </button>
+              <button
+                onClick={() => timer.stop()}
+                className="rounded-md bg-blue-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-blue-500"
+              >
+                Skip
+              </button>
             </div>
           </div>
-          <div className="flex items-center gap-1.5">
-            <button
-              onClick={() => timer.adjust(-15)}
-              className="rounded-md bg-white/80 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-white dark:bg-slate-800 dark:text-slate-200"
-            >
-              -15s
-            </button>
-            <button
-              onClick={() => timer.adjust(15)}
-              className="rounded-md bg-white/80 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-white dark:bg-slate-800 dark:text-slate-200"
-            >
-              +15s
-            </button>
-            <button
-              onClick={() => timer.stop()}
-              className="rounded-md bg-blue-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-blue-500"
-            >
-              Skip
-            </button>
+          <div className="h-1 w-full bg-blue-500/15">
+            <div
+              className="h-full bg-blue-500 transition-all duration-500"
+              style={{
+                width: `${Math.max(
+                  0,
+                  Math.min(
+                    100,
+                    timer.totalSeconds > 0
+                      ? (timer.remainingSeconds / timer.totalSeconds) * 100
+                      : 0,
+                  ),
+                )}%`,
+              }}
+            />
           </div>
         </div>
       )}

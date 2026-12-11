@@ -55,6 +55,9 @@ export default function App() {
   const timerSoundEnabled = useSettingsStore(
     (s) => s.settings?.logger.timerSoundEnabled ?? true,
   );
+  const timerDesktopNotification = useSettingsStore(
+    (s) => s.settings?.logger.timerDesktopNotification ?? true,
+  );
   const timer = useTimerStore();
 
   const bootstrapQuery = useQuery({
@@ -99,9 +102,12 @@ export default function App() {
 
   useEffect(() => {
     if (!timer.isRunning) return;
-    const id = window.setInterval(() => timer.tick(timerSoundEnabled), 500);
+    const id = window.setInterval(
+      () => timer.tick(timerSoundEnabled, timerDesktopNotification),
+      500,
+    );
     return () => window.clearInterval(id);
-  }, [timer.isRunning, timer.tick, timerSoundEnabled]);
+  }, [timer.isRunning, timer.tick, timerSoundEnabled, timerDesktopNotification]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {

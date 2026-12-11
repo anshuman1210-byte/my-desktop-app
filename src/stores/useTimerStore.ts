@@ -9,14 +9,34 @@ interface TimerState {
   start: (seconds: number, label?: string) => void;
   adjust: (deltaSeconds: number) => void;
   stop: () => void;
-  tick: (playSound?: boolean) => void;
+  tick: (playSound?: boolean, notifyDesktop?: boolean) => void;
+}
+
+let sharedAudioCtx: AudioContext | null = null;
+
+function getAudioContext(): AudioContext | null {
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext })
+        .webkitAudioContext;
+    if (!AudioCtx) return null;
+    if (!sharedAudioCtx || sharedAudioCtx.state === "closed") {
+      sharedAudioCtx = new AudioCtx();
+    }
+    if (sharedAudioCtx.state === "suspended") {
+      void sharedAudioCtx.resume();
+    }
+    return sharedAudioCtx;
+  } catch {
+    return null;
+  }
 }
 
 function playChime() {
   try {
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
+    const ctx = getAudioContext();
+    if (!ctx) return;
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = "sine";
@@ -26,10 +46,34 @@ function playChime() {
     gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.35);
     osc.connect(gain);
     gain.connect(ctx.destination);
+    osc.onended = () => {
+      osc.disconnect();
+      gain.disconnect();
+    };
     osc.start();
     osc.stop(ctx.currentTime + 0.35);
   } catch {
     // Ignore audio context errors when autoplay is blocked
+  }
+}
+
+function sendRestNotification(label: string | null) {
+  try {
+    if (typeof Notification === "undefined") return;
+    const body = label
+      ? `Next up: ${label}`
+      : "Rest interval finished — ready for your next set!";
+    if (Notification.permission === "granted") {
+      new Notification("Rest Complete — IronLog", { body });
+    } else if (Notification.permission === "default") {
+      void Notification.requestPermission().then((perm) => {
+        if (perm === "granted") {
+          new Notification("Rest Complete — IronLog", { body });
+        }
+      });
+    }
+  } catch {
+    // Ignore notification errors in restricted WebViews
   }
 }
 
@@ -72,12 +116,13 @@ export const useTimerStore = create<TimerState>((set, get) => ({
       label: null,
     }),
 
-  tick: (playSound = true) => {
-    const { isRunning, endsAtMs } = get();
+  tick: (playSound = true, notifyDesktop = true) => {
+    const { isRunning, endsAtMs, label } = get();
     if (!isRunning || !endsAtMs) return;
     const rem = Math.ceil((endsAtMs - Date.now()) / 1000);
     if (rem <= 0) {
       if (playSound) playChime();
+      if (notifyDesktop) sendRestNotification(label);
       set({
         isRunning: false,
         remainingSeconds: 0,

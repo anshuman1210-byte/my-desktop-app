@@ -513,6 +513,25 @@ export function SettingsView({ bootstrap }: { bootstrap?: BootstrapInfo }) {
           />
 
           <ToggleRow
+            label="Desktop notification when rest ends"
+            description="Show a system notification when your rest countdown reaches zero"
+            checked={settings.logger.timerDesktopNotification}
+            onChange={(checked) => {
+              if (
+                checked &&
+                typeof Notification !== "undefined" &&
+                Notification.permission === "default"
+              ) {
+                void Notification.requestPermission();
+              }
+              void save({
+                ...settings,
+                logger: { ...settings.logger, timerDesktopNotification: checked },
+              });
+            }}
+          />
+
+          <ToggleRow
             label="Show RPE column"
             description="Display the Rate of Perceived Exertion (5–10) input in set tables"
             checked={settings.logger.showRpeColumn}
