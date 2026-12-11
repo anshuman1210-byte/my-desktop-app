@@ -1706,3 +1706,151 @@ pub fn workout_save_as_routine(
         Ok(final_name)
     })
 }
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExerciseHistorySetDto {
+    pub set_index: i64,
+    pub set_type: String,
+    pub weight_kg: Option<f64>,
+    pub reps: Option<i64>,
+    pub duration_seconds: Option<i64>,
+    pub distance_meters: Option<f64>,
+    pub rpe: Option<f64>,
+    pub e1rm_kg: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExerciseSessionHistoryDto {
+    pub workout_id: String,
+    pub workout_title: String,
+    pub started_at: String,
+    pub notes: Option<String>,
+    pub best_e1rm_kg: Option<f64>,
+    pub max_weight_kg: Option<f64>,
+    pub session_volume_kg: f64,
+    pub total_duration_seconds: i64,
+    pub total_distance_meters: f64,
+    pub sets: Vec<ExerciseHistorySetDto>,
+}
+
+#[tauri::command]
+pub fn workout_exercise_history(
+    db: State<'_, Database>,
+    exercise_id: String,
+    limit: Option<i64>,
+) -> AppResult<Vec<ExerciseSessionHistoryDto>> {
+    let cap = limit.unwrap_or(10).clamp(1, 50);
+
+    db.with_conn(|conn| {
+        let mut session_stmt = conn.prepare(
+            "SELECT we.id, w.id, w.title, w.started_at, we.notes
+             FROM workout_exercises we
+             JOIN workouts w ON w.id = we.workout_id
+             WHERE we.exercise_id = ?1
+               AND w.status = 'completed'
+               AND EXISTS (
+                 SELECT 1 FROM workout_sets ws
+                 WHERE ws.workout_exercise_id = we.id AND ws.is_completed = 1
+               )
+             ORDER BY w.started_at DESC
+             LIMIT ?2",
+        )?;
+
+        let session_rows: Vec<(String, String, String, String, Option<String>)> = session_stmt
+            .query_map(params![exercise_id, cap], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let mut set_stmt = conn.prepare(
+            "SELECT set_index, set_type, weight_kg, reps, duration_seconds, distance_meters, rpe, e1rm_kg, set_volume_kg
+             FROM workout_sets
+             WHERE workout_exercise_id = ?1 AND is_completed = 1
+             ORDER BY set_index ASC",
+        )?;
+
+        let mut history = Vec::with_capacity(session_rows.len());
+        for (we_id, workout_id, workout_title, started_at, notes) in session_rows {
+            let mut best_e1rm_kg: Option<f64> = None;
+            let mut max_weight_kg: Option<f64> = None;
+            let mut session_volume_kg = 0.0_f64;
+            let mut total_duration_seconds = 0_i64;
+            let mut total_distance_meters = 0.0_f64;
+
+            let rows = set_stmt.query_map(params![we_id], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<f64>>(2)?,
+                    r.get::<_, Option<i64>>(3)?,
+                    r.get::<_, Option<i64>>(4)?,
+                    r.get::<_, Option<f64>>(5)?,
+                    r.get::<_, Option<f64>>(6)?,
+                    r.get::<_, Option<f64>>(7)?,
+                    r.get::<_, Option<f64>>(8)?,
+                ))
+            })?;
+
+            let mut sets = Vec::new();
+            for row in rows {
+                let (
+                    set_index,
+                    set_type,
+                    weight_kg,
+                    reps,
+                    duration_seconds,
+                    distance_meters,
+                    rpe,
+                    e1rm_kg,
+                    set_volume_kg,
+                ) = row?;
+
+                if set_type != "warmup" {
+                    if let Some(e1) = e1rm_kg {
+                        best_e1rm_kg = Some(best_e1rm_kg.map_or(e1, |prev| prev.max(e1)));
+                    }
+                    if let Some(w) = weight_kg {
+                        max_weight_kg = Some(max_weight_kg.map_or(w, |prev| prev.max(w)));
+                    }
+                    if let Some(vol) = set_volume_kg {
+                        session_volume_kg += vol;
+                    }
+                }
+                if let Some(dur) = duration_seconds {
+                    total_duration_seconds += dur.max(0);
+                }
+                if let Some(dist) = distance_meters {
+                    total_distance_meters += dist.max(0.0);
+                }
+
+                sets.push(ExerciseHistorySetDto {
+                    set_index,
+                    set_type,
+                    weight_kg,
+                    reps,
+                    duration_seconds,
+                    distance_meters,
+                    rpe,
+                    e1rm_kg,
+                });
+            }
+
+            history.push(ExerciseSessionHistoryDto {
+                workout_id,
+                workout_title,
+                started_at,
+                notes,
+                best_e1rm_kg: best_e1rm_kg.map(round2),
+                max_weight_kg: max_weight_kg.map(round2),
+                session_volume_kg: round2(session_volume_kg),
+                total_duration_seconds,
+                total_distance_meters: round2(total_distance_meters),
+                sets,
+            });
+        }
+
+        Ok(history)
+    })
+}

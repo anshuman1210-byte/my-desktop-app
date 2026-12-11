@@ -292,6 +292,30 @@ export interface WorkoutHistoryPage {
   hasMore: boolean;
 }
 
+export interface ExerciseHistorySet {
+  setIndex: number;
+  setType: SetType;
+  weightKg: number | null;
+  reps: number | null;
+  durationSeconds: number | null;
+  distanceMeters: number | null;
+  rpe: number | null;
+  e1rmKg: number | null;
+}
+
+export interface ExerciseSessionHistory {
+  workoutId: string;
+  workoutTitle: string;
+  startedAt: string;
+  notes: string | null;
+  bestE1rmKg: number | null;
+  maxWeightKg: number | null;
+  sessionVolumeKg: number;
+  totalDurationSeconds: number;
+  totalDistanceMeters: number;
+  sets: ExerciseHistorySet[];
+}
+
 export interface UpsertWorkoutSetPayload {
   setId: string;
   setType: SetType;
@@ -451,6 +475,11 @@ export const ipc = {
     invoke<string>("workout_save_as_routine", {
       workoutId,
       routineName: routineName ?? null,
+    }),
+  getExerciseHistory: (exerciseId: string, limit = 10) =>
+    invoke<ExerciseSessionHistory[]>("workout_exercise_history", {
+      exerciseId,
+      limit,
     }),
 
   // Analytics

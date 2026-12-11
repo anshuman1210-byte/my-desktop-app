@@ -11,6 +11,7 @@ import {
   Clock,
   CopyCheck,
   Flame,
+  History,
   Info,
   Link2,
   List,
@@ -62,6 +63,10 @@ import {
   ExerciseThumb,
 } from "../../components/ui/ExerciseFormModal";
 import { PlateCalcModal } from "../../components/ui/PlateCalcModal";
+import {
+  ExerciseHistoryModal,
+  ExerciseHistoryTarget,
+} from "../../components/ui/ExerciseHistoryModal";
 import { WorkoutCalendar } from "./WorkoutCalendar";
 
 const SET_TYPE_CYCLE: SetType[] = ["normal", "warmup", "dropset", "failure"];
@@ -106,6 +111,7 @@ export function LoggerView() {
   const [historyViewMode, setHistoryViewMode] = useState<"list" | "calendar">("list");
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [formPreview, setFormPreview] = useState<ExerciseFormTarget | null>(null);
+  const [historyTarget, setHistoryTarget] = useState<ExerciseHistoryTarget | null>(null);
   const [finishSummary, setFinishSummary] = useState<WorkoutFinishSummary | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
@@ -988,6 +994,22 @@ export function LoggerView() {
                 <button
                   type="button"
                   onClick={() =>
+                    setHistoryTarget({
+                      exerciseId: ex.exerciseId,
+                      exerciseName: ex.exerciseName,
+                      exerciseType: ex.exerciseType,
+                      unit: exUnit,
+                    })
+                  }
+                  title="View exercise history & progression"
+                  className="rounded p-1.5 text-slate-400 hover:bg-slate-100 hover:text-blue-500 dark:hover:bg-slate-800"
+                >
+                  <History className="h-3.5 w-3.5" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() =>
                     setOpenNotesIds((prev) => ({ ...prev, [ex.id]: !showNotes }))
                   }
                   title="Exercise notes / setup cues"
@@ -1287,6 +1309,14 @@ export function LoggerView() {
         <ExerciseFormModal
           exercise={formPreview}
           onClose={() => setFormPreview(null)}
+        />
+      )}
+
+      {historyTarget && (
+        <ExerciseHistoryModal
+          target={historyTarget}
+          distanceUnit={distanceUnit}
+          onClose={() => setHistoryTarget(null)}
         />
       )}
 
