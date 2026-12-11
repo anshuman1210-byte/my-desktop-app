@@ -1,13 +1,18 @@
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Dumbbell, Plus, Search, X } from "lucide-react";
+import { Dumbbell, Info, Plus, Search, X } from "lucide-react";
 import {
   CreateCustomExercisePayload,
   EquipmentType,
+  Exercise,
   ExerciseType,
   ipc,
 } from "../../lib/ipc";
 import { formatEquipment, formatExerciseType } from "../../lib/units";
+import {
+  ExerciseFormModal,
+  ExerciseThumb,
+} from "../../components/ui/ExerciseFormModal";
 
 const EQUIPMENT_OPTIONS: EquipmentType[] = [
   "barbell",
@@ -38,6 +43,7 @@ export function ExercisesView() {
   const [muscleFilter, setMuscleFilter] = useState("");
   const [equipmentFilter, setEquipmentFilter] = useState("");
   const [showCreateModal, setShowCreateModal] = useState(false);
+  const [selectedExercise, setSelectedExercise] = useState<Exercise | null>(null);
 
   const musclesQuery = useQuery({
     queryKey: ["muscles"],
@@ -150,29 +156,37 @@ export function ExercisesView() {
             {(exercisesQuery.data ?? []).map((ex) => (
               <li
                 key={ex.id}
-                className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 transition hover:bg-slate-50 dark:hover:bg-slate-800/40"
+                onClick={() => setSelectedExercise(ex)}
+                className="flex cursor-pointer flex-wrap items-center justify-between gap-3 px-4 py-3 transition hover:bg-slate-50 dark:hover:bg-slate-800/40"
               >
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2">
-                    <span className="truncate font-medium text-slate-900 dark:text-slate-100">
-                      {ex.name}
-                    </span>
-                    {ex.isCustom && (
-                      <span className="rounded bg-violet-500/15 px-1.5 py-0.5 text-[11px] font-medium text-violet-400">
-                        Custom
+                <div className="flex min-w-0 items-center gap-3">
+                  <ExerciseThumb
+                    exerciseId={ex.id}
+                    exerciseName={ex.name}
+                    size="md"
+                  />
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="truncate font-medium text-slate-900 dark:text-slate-100">
+                        {ex.name}
                       </span>
-                    )}
-                  </div>
-                  <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
-                    <span>{formatEquipment(ex.equipment)}</span>
-                    <span>•</span>
-                    <span>{formatExerciseType(ex.exerciseType)}</span>
-                    {ex.defaultRestSec && (
-                      <>
-                        <span>•</span>
-                        <span>{ex.defaultRestSec}s rest</span>
-                      </>
-                    )}
+                      {ex.isCustom && (
+                        <span className="rounded bg-violet-500/15 px-1.5 py-0.5 text-[11px] font-medium text-violet-400">
+                          Custom
+                        </span>
+                      )}
+                    </div>
+                    <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
+                      <span>{formatEquipment(ex.equipment)}</span>
+                      <span>•</span>
+                      <span>{formatExerciseType(ex.exerciseType)}</span>
+                      {ex.defaultRestSec && (
+                        <>
+                          <span>•</span>
+                          <span>{ex.defaultRestSec}s rest</span>
+                        </>
+                      )}
+                    </div>
                   </div>
                 </div>
 
@@ -193,12 +207,32 @@ export function ExercisesView() {
                       {muscleNameMap.get(mgId) ?? mgId}
                     </span>
                   ))}
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setSelectedExercise(ex);
+                    }}
+                    title="View movement GIF & form cues"
+                    className="ml-1 inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-1 text-xs font-medium text-slate-600 transition hover:border-blue-500/60 hover:text-blue-600 dark:border-slate-700 dark:text-slate-300 dark:hover:text-blue-400"
+                  >
+                    <Info className="h-3.5 w-3.5" />
+                    Form
+                  </button>
                 </div>
               </li>
             ))}
           </ul>
         )}
       </div>
+
+      {selectedExercise && (
+        <ExerciseFormModal
+          exercise={selectedExercise}
+          muscleNameMap={muscleNameMap}
+          onClose={() => setSelectedExercise(null)}
+        />
+      )}
 
       {showCreateModal && (
         <CreateExerciseModal

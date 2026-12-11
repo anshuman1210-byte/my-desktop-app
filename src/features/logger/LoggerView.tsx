@@ -6,6 +6,7 @@ import {
   Calculator,
   Check,
   Clock,
+  Info,
   Link2,
   Play,
   Plus,
@@ -32,6 +33,11 @@ import {
 import { useSettingsStore } from "../../stores/useSettingsStore";
 import { useTimerStore } from "../../stores/useTimerStore";
 import { ExercisePickerModal } from "../../components/ui/ExercisePickerModal";
+import {
+  ExerciseFormModal,
+  ExerciseFormTarget,
+  ExerciseThumb,
+} from "../../components/ui/ExerciseFormModal";
 import { PlateCalcModal } from "../../components/ui/PlateCalcModal";
 
 const SET_TYPE_CYCLE: SetType[] = ["normal", "warmup", "dropset", "failure"];
@@ -53,6 +59,7 @@ export function LoggerView() {
   const [showPicker, setShowPicker] = useState(false);
   const [showPlateCalc, setShowPlateCalc] = useState(false);
   const [showFinishModal, setShowFinishModal] = useState(false);
+  const [formPreview, setFormPreview] = useState<ExerciseFormTarget | null>(null);
   const [finishSummary, setFinishSummary] = useState<WorkoutFinishSummary | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
@@ -428,10 +435,38 @@ export function LoggerView() {
             }`}
           >
             <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <h3 className="text-base font-semibold text-blue-600 dark:text-blue-400">
+              <div className="flex items-center gap-2.5">
+                <ExerciseThumb
+                  exerciseId={ex.exerciseId}
+                  exerciseName={ex.exerciseName}
+                  size="sm"
+                  onClick={() =>
+                    setFormPreview({
+                      id: ex.exerciseId,
+                      name: ex.exerciseName,
+                      equipment: ex.equipment,
+                      exerciseType: ex.exerciseType,
+                      defaultRestSec: ex.restSeconds,
+                    })
+                  }
+                />
+                <button
+                  type="button"
+                  onClick={() =>
+                    setFormPreview({
+                      id: ex.exerciseId,
+                      name: ex.exerciseName,
+                      equipment: ex.equipment,
+                      exerciseType: ex.exerciseType,
+                      defaultRestSec: ex.restSeconds,
+                    })
+                  }
+                  title="View movement GIF & form cues"
+                  className="inline-flex items-center gap-1.5 text-left text-base font-semibold text-blue-600 hover:underline dark:text-blue-400"
+                >
                   {ex.exerciseName}
-                </h3>
+                  <Info className="h-3.5 w-3.5 opacity-60" />
+                </button>
                 {ex.supersetId && (
                   <span className="rounded bg-violet-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-violet-400">
                     Superset
@@ -578,6 +613,13 @@ export function LoggerView() {
       )}
 
       {showPlateCalc && <PlateCalcModal onClose={() => setShowPlateCalc(false)} />}
+
+      {formPreview && (
+        <ExerciseFormModal
+          exercise={formPreview}
+          onClose={() => setFormPreview(null)}
+        />
+      )}
 
       {showFinishModal && (
         <FinishWorkoutModal
