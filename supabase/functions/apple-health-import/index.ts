@@ -8,6 +8,26 @@ const CORS_HEADERS: Record<string, string> = {
   "Content-Type": "application/json",
 };
 
+// Hardening constants
+const MAX_BODY_BYTES = 256 * 1024; // 256 KB
+const MAX_WORKOUTS_PER_REQUEST = 50;
+const MAX_TOKEN_LENGTH = 128;
+const RATE_LIMIT_MAX_REQUESTS = 30;
+const RATE_LIMIT_WINDOW_SECONDS = 600; // 10 minutes
+
+// Physiological & text bounds
+const MIN_DURATION_SECONDS = 30;
+const MAX_DURATION_SECONDS = 86_400; // 24 hours
+const MAX_DISTANCE_METERS = 300_000; // 300 km
+const MAX_ACTIVE_CALORIES = 15_000; // kcal
+const MIN_HEART_RATE = 30; // bpm
+const MAX_HEART_RATE = 240; // bpm
+const MAX_FUTURE_DRIFT_MS = 24 * 60 * 60 * 1000; // 24 hours
+const MAX_PAST_AGE_MS = 10 * 365 * 24 * 60 * 60 * 1000; // 10 years
+
+// Per-isolate fallback rate limiter (used only if durable Postgres RPC is unavailable)
+const fallbackRateWindows = new Map<string, number[]>();
+
 interface IncomingWorkout {
   activity?: string;
   name?: string;
@@ -38,6 +58,26 @@ interface ExerciseMapping {
   isCustom: boolean;
 }
 
+interface QuotaResult {
+  allowed: boolean;
+  remaining: number;
+  retryAfterSeconds: number;
+}
+
+function jsonResponse(
+  body: Record<string, unknown>,
+  status: number,
+  extraHeaders?: Record<string, string>,
+): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: {
+      ...CORS_HEADERS,
+      ...(extraHeaders ?? {}),
+    },
+  });
+}
+
 async function sha256Hex(input: string): Promise<string> {
   const data = new TextEncoder().encode(input);
   const digest = await crypto.subtle.digest("SHA-256", data);
@@ -46,11 +86,22 @@ async function sha256Hex(input: string): Promise<string> {
     .join("");
 }
 
+function sanitizeText(raw: unknown, maxLen: number): string {
+  if (typeof raw !== "string") return "";
+  // Strip ASCII control characters (0x00-0x1F, 0x7F) and collapse whitespace
+  const cleaned = raw
+    .replace(/[\u0000-\u001f\u007f]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return cleaned.length > maxLen ? cleaned.slice(0, maxLen).trim() : cleaned;
+}
+
 function parseNum(raw: unknown): number | null {
   if (typeof raw === "number") {
     return Number.isFinite(raw) ? raw : null;
   }
   if (typeof raw === "string") {
+    if (raw.length > 64) return null;
     const cleaned = raw.trim().replace(/,/g, "");
     const match = cleaned.match(/-?\d+(\.\d+)?/);
     if (!match) return null;
@@ -66,10 +117,75 @@ function parseNum(raw: unknown): number | null {
   return null;
 }
 
-function parseIsoDate(raw: unknown): Date | null {
-  if (typeof raw !== "string" || !raw.trim()) return null;
+function parseIsoDate(raw: unknown, nowMs: number): Date | null {
+  if (typeof raw !== "string" || !raw.trim() || raw.length > 64) return null;
   const d = new Date(raw.trim());
-  return Number.isNaN(d.getTime()) ? null : d;
+  const ms = d.getTime();
+  if (Number.isNaN(ms)) return null;
+  if (ms > nowMs + MAX_FUTURE_DRIFT_MS) return null;
+  if (ms < nowMs - MAX_PAST_AGE_MS) return null;
+  return d;
+}
+
+function checkFallbackRateLimit(tokenId: string): QuotaResult {
+  const nowMs = Date.now();
+  const cutoff = nowMs - RATE_LIMIT_WINDOW_SECONDS * 1000;
+  const timestamps = (fallbackRateWindows.get(tokenId) ?? []).filter((ts) => ts > cutoff);
+  if (timestamps.length >= RATE_LIMIT_MAX_REQUESTS) {
+    const oldest = timestamps[0] ?? nowMs;
+    const retryAfterSeconds = Math.max(
+      1,
+      Math.ceil((oldest + RATE_LIMIT_WINDOW_SECONDS * 1000 - nowMs) / 1000),
+    );
+    fallbackRateWindows.set(tokenId, timestamps);
+    return { allowed: false, remaining: 0, retryAfterSeconds };
+  }
+  timestamps.push(nowMs);
+  fallbackRateWindows.set(tokenId, timestamps);
+  return {
+    allowed: true,
+    remaining: Math.max(0, RATE_LIMIT_MAX_REQUESTS - timestamps.length),
+    retryAfterSeconds: 0,
+  };
+}
+
+async function consumeWebhookQuota(
+  supabaseUrl: string,
+  adminHeaders: Record<string, string>,
+  tokenId: string,
+): Promise<QuotaResult> {
+  try {
+    const rpcRes = await fetch(
+      `${supabaseUrl}/rest/v1/rpc/consume_ironlog_webhook_quota`,
+      {
+        method: "POST",
+        headers: adminHeaders,
+        body: JSON.stringify({
+          p_token_id: tokenId,
+          p_max_requests: RATE_LIMIT_MAX_REQUESTS,
+          p_window_seconds: RATE_LIMIT_WINDOW_SECONDS,
+        }),
+      },
+    );
+    if (rpcRes.ok) {
+      const rows = (await rpcRes.json()) as {
+        allowed: boolean;
+        remaining: number;
+        retry_after_seconds: number;
+      }[];
+      const row = rows[0];
+      if (row && typeof row.allowed === "boolean") {
+        return {
+          allowed: row.allowed,
+          remaining: row.remaining ?? 0,
+          retryAfterSeconds: row.retry_after_seconds ?? 0,
+        };
+      }
+    }
+  } catch {
+    // Fall through to per-isolate fallback limiter
+  }
+  return checkFallbackRateLimit(tokenId);
 }
 
 function mapAppleActivity(rawActivity: string): ExerciseMapping {
@@ -155,15 +271,21 @@ function mapAppleActivity(rawActivity: string): ExerciseMapping {
   };
 }
 
+function sanitizeDistanceMeters(meters: number | null): number | null {
+  if (meters === null || !Number.isFinite(meters)) return null;
+  if (meters <= 0 || meters > MAX_DISTANCE_METERS) return null;
+  return Math.round(meters * 100) / 100;
+}
+
 function resolveDistanceMeters(w: IncomingWorkout): number | null {
   const meters = parseNum(w.distanceMeters);
-  if (meters !== null && meters > 0) return Math.round(meters * 100) / 100;
+  if (meters !== null && meters > 0) return sanitizeDistanceMeters(meters);
 
   const km = parseNum(w.distanceKm);
-  if (km !== null && km > 0) return Math.round(km * 1000 * 100) / 100;
+  if (km !== null && km > 0) return sanitizeDistanceMeters(km * 1000);
 
   const miles = parseNum(w.distanceMiles);
-  if (miles !== null && miles > 0) return Math.round(miles * 1609.344 * 100) / 100;
+  if (miles !== null && miles > 0) return sanitizeDistanceMeters(miles * 1609.344);
 
   if (w.distance !== undefined) {
     const qty = parseNum(w.distance);
@@ -174,14 +296,19 @@ function resolveDistanceMeters(w: IncomingWorkout): number | null {
           : typeof w.distance === "string"
             ? w.distance.toLowerCase()
             : "";
-      if (unitHint.includes("mi")) return Math.round(qty * 1609.344 * 100) / 100;
+      if (unitHint.includes("mi")) return sanitizeDistanceMeters(qty * 1609.344);
       if (unitHint.includes("km") || (!unitHint.includes("m") && qty < 100)) {
-        return Math.round(qty * 1000 * 100) / 100;
+        return sanitizeDistanceMeters(qty * 1000);
       }
-      return Math.round(qty * 100) / 100;
+      return sanitizeDistanceMeters(qty);
     }
   }
   return null;
+}
+
+function clampDurationSeconds(rawSec: number): number {
+  if (!Number.isFinite(rawSec)) return 60;
+  return Math.min(MAX_DURATION_SECONDS, Math.max(MIN_DURATION_SECONDS, Math.round(rawSec)));
 }
 
 function resolveDurationSeconds(
@@ -190,30 +317,43 @@ function resolveDurationSeconds(
   ended: Date | null,
 ): number {
   const sec = parseNum(w.durationSeconds);
-  if (sec !== null && sec > 0) return Math.round(sec);
+  if (sec !== null && sec > 0) return clampDurationSeconds(sec);
 
   const mins = parseNum(w.durationMinutes);
-  if (mins !== null && mins > 0) return Math.round(mins * 60);
+  if (mins !== null && mins > 0) return clampDurationSeconds(mins * 60);
 
   const dur = parseNum(w.duration);
   if (dur !== null && dur > 0) {
     // Health Auto Export sends seconds; Apple Shortcuts often sends minutes when string contains "min"
     if (typeof w.duration === "string" && w.duration.toLowerCase().includes("min")) {
-      return Math.round(dur * 60);
+      return clampDurationSeconds(dur * 60);
     }
-    return dur < 180 ? Math.round(dur * 60) : Math.round(dur);
+    return clampDurationSeconds(dur < 180 ? dur * 60 : dur);
   }
 
   if (ended) {
     const diff = Math.round((ended.getTime() - started.getTime()) / 1000);
-    if (diff > 0) return diff;
+    if (diff > 0) return clampDurationSeconds(diff);
   }
   return 60;
+}
+
+function sanitizeCalories(raw: number | null): number | null {
+  if (raw === null || !Number.isFinite(raw)) return null;
+  if (raw <= 0 || raw > MAX_ACTIVE_CALORIES) return null;
+  return Math.round(raw);
+}
+
+function sanitizeHeartRate(raw: number | null): number | null {
+  if (raw === null || !Number.isFinite(raw)) return null;
+  if (raw < MIN_HEART_RATE || raw > MAX_HEART_RATE) return null;
+  return Math.round(raw);
 }
 
 function formatPace(durationSeconds: number, distanceMeters: number): string | null {
   if (distanceMeters < 100 || durationSeconds <= 0) return null;
   const secPerKm = durationSeconds / (distanceMeters / 1000);
+  if (!Number.isFinite(secPerKm) || secPerKm <= 0 || secPerKm > 3600) return null;
   const mins = Math.floor(secPerKm / 60);
   const secs = Math.round(secPerKm % 60);
   return `${mins}:${String(secs).padStart(2, "0")} /km`;
@@ -224,19 +364,25 @@ Deno.serve(async (req: Request) => {
     return new Response("ok", { headers: CORS_HEADERS });
   }
   if (req.method !== "POST") {
-    return new Response(JSON.stringify({ error: "Method not allowed. Use POST." }), {
-      status: 405,
-      headers: CORS_HEADERS,
-    });
+    return jsonResponse({ error: "Method not allowed. Use POST." }, 405);
   }
 
   const supabaseUrl = Deno.env.get("SUPABASE_URL");
   const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
   if (!supabaseUrl || !serviceKey) {
-    return new Response(
-      JSON.stringify({ error: "Server configuration missing Supabase env vars" }),
-      { status: 500, headers: CORS_HEADERS },
-    );
+    return jsonResponse({ error: "Server configuration missing Supabase env vars" }, 500);
+  }
+
+  // Reject obviously oversized bodies early via Content-Length
+  const contentLengthHeader = req.headers.get("content-length");
+  if (contentLengthHeader) {
+    const declaredBytes = Number(contentLengthHeader);
+    if (Number.isFinite(declaredBytes) && declaredBytes > MAX_BODY_BYTES) {
+      return jsonResponse(
+        { error: `Payload too large (max ${MAX_BODY_BYTES / 1024} KB).` },
+        413,
+      );
+    }
   }
 
   const rawHeaderToken =
@@ -244,12 +390,13 @@ Deno.serve(async (req: Request) => {
     req.headers.get("authorization")?.replace(/^Bearer\s+/i, "") ??
     "";
   const token = rawHeaderToken.trim();
-  if (!token || token.length < 16) {
-    return new Response(
-      JSON.stringify({
-        error: "Missing or invalid X-IronLog-Token header. Generate one in IronLog Settings -> Cloud Sync.",
-      }),
-      { status: 401, headers: CORS_HEADERS },
+  if (!token || token.length < 16 || token.length > MAX_TOKEN_LENGTH) {
+    return jsonResponse(
+      {
+        error:
+          "Missing or invalid X-IronLog-Token header. Generate one in IronLog Settings -> Cloud Sync.",
+      },
+      401,
     );
   }
 
@@ -266,10 +413,7 @@ Deno.serve(async (req: Request) => {
     { headers: adminHeaders },
   );
   if (!tokenRes.ok) {
-    return new Response(
-      JSON.stringify({ error: "Failed to verify webhook token" }),
-      { status: 500, headers: CORS_HEADERS },
-    );
+    return jsonResponse({ error: "Failed to verify webhook token" }, 500);
   }
   const tokenRows = (await tokenRes.json()) as {
     id: string;
@@ -278,21 +422,50 @@ Deno.serve(async (req: Request) => {
   }[];
   const owner = tokenRows[0];
   if (!owner) {
-    return new Response(
-      JSON.stringify({ error: "Invalid or revoked Apple Watch sync token" }),
-      { status: 401, headers: CORS_HEADERS },
+    return jsonResponse({ error: "Invalid or revoked Apple Watch sync token" }, 401);
+  }
+
+  // Enforce per-token sliding-window rate limit (30 req / 10 min)
+  const quota = await consumeWebhookQuota(supabaseUrl, adminHeaders, owner.id);
+  if (!quota.allowed) {
+    return jsonResponse(
+      {
+        error: `Rate limit exceeded. Try again in ${quota.retryAfterSeconds}s.`,
+        retryAfterSeconds: quota.retryAfterSeconds,
+      },
+      429,
+      {
+        "Retry-After": String(quota.retryAfterSeconds),
+        "X-RateLimit-Limit": String(RATE_LIMIT_MAX_REQUESTS),
+        "X-RateLimit-Remaining": "0",
+      },
     );
   }
 
-  let body: Record<string, unknown>;
+  // Read raw body with strict UTF-8 byte cap (guards against chunked/spoofed Content-Length)
+  let rawText: string;
   try {
-    body = (await req.json()) as Record<string, unknown>;
+    rawText = await req.text();
   } catch {
-    return new Response(JSON.stringify({ error: "Invalid JSON body" }), {
-      status: 400,
-      headers: CORS_HEADERS,
-    });
+    return jsonResponse({ error: "Failed to read request body" }, 400);
   }
+  if (new TextEncoder().encode(rawText).byteLength > MAX_BODY_BYTES) {
+    return jsonResponse(
+      { error: `Payload too large (max ${MAX_BODY_BYTES / 1024} KB).` },
+      413,
+    );
+  }
+
+  let parsedBody: unknown;
+  try {
+    parsedBody = JSON.parse(rawText);
+  } catch {
+    return jsonResponse({ error: "Invalid JSON body" }, 400);
+  }
+  if (!parsedBody || typeof parsedBody !== "object" || Array.isArray(parsedBody)) {
+    return jsonResponse({ error: "JSON body must be an object" }, 400);
+  }
+  const body = parsedBody as Record<string, unknown>;
 
   // Support single workout, { workouts: [...] }, or Health Auto Export { data: { workouts: [...] } }
   let rawWorkouts: IncomingWorkout[] = [];
@@ -309,13 +482,27 @@ Deno.serve(async (req: Request) => {
   }
 
   if (rawWorkouts.length === 0) {
-    return new Response(JSON.stringify({ ok: true, imported: 0, workouts: [] }), {
-      status: 200,
-      headers: CORS_HEADERS,
-    });
+    return jsonResponse(
+      { ok: true, imported: 0, workouts: [] },
+      200,
+      {
+        "X-RateLimit-Limit": String(RATE_LIMIT_MAX_REQUESTS),
+        "X-RateLimit-Remaining": String(quota.remaining),
+      },
+    );
   }
 
-  const nowIso = new Date().toISOString();
+  if (rawWorkouts.length > MAX_WORKOUTS_PER_REQUEST) {
+    return jsonResponse(
+      {
+        error: `Too many workouts in a single request (received ${rawWorkouts.length}, max ${MAX_WORKOUTS_PER_REQUEST}).`,
+      },
+      413,
+    );
+  }
+
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
   const entitiesToUpsert: Record<string, unknown>[] = [];
   const customExercisesAdded = new Set<string>();
   const importedSummary: {
@@ -325,29 +512,38 @@ Deno.serve(async (req: Request) => {
     distanceMeters: number | null;
   }[] = [];
 
-  for (const raw of rawWorkouts.slice(0, 100)) {
-    const activityName = String(raw.activity ?? raw.name ?? raw.title ?? "Cardio").trim();
+  for (const raw of rawWorkouts) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      continue;
+    }
+
+    const activityName =
+      sanitizeText(raw.activity ?? raw.name ?? raw.title, 80) || "Cardio";
     const mapping = mapAppleActivity(activityName);
 
-    const parsedStart = parseIsoDate(raw.startedAt ?? raw.start);
-    const parsedEnd = parseIsoDate(raw.endedAt ?? raw.end);
-    const provisionalStart = parsedStart ?? parsedEnd ?? new Date();
+    const parsedStart = parseIsoDate(raw.startedAt ?? raw.start, nowMs);
+    const parsedEnd = parseIsoDate(raw.endedAt ?? raw.end, nowMs);
+    const provisionalStart = parsedStart ?? parsedEnd ?? new Date(nowMs);
     const durationSeconds = resolveDurationSeconds(raw, provisionalStart, parsedEnd);
 
     const startedDate =
       parsedStart ??
-      (parsedEnd ? new Date(parsedEnd.getTime() - durationSeconds * 1000) : new Date(Date.now() - durationSeconds * 1000));
+      (parsedEnd
+        ? new Date(parsedEnd.getTime() - durationSeconds * 1000)
+        : new Date(nowMs - durationSeconds * 1000));
     const endedDate =
-      parsedEnd ?? new Date(startedDate.getTime() + durationSeconds * 1000);
+      parsedEnd && parsedEnd.getTime() > startedDate.getTime()
+        ? parsedEnd
+        : new Date(startedDate.getTime() + durationSeconds * 1000);
 
     const startedAtIso = startedDate.toISOString();
     const endedAtIso = endedDate.toISOString();
     const distanceMeters = resolveDistanceMeters(raw);
 
-    const activeCalories = parseNum(
-      raw.activeCalories ?? raw.activeEnergyBurned ?? raw.calories,
+    const activeCalories = sanitizeCalories(
+      parseNum(raw.activeCalories ?? raw.activeEnergyBurned ?? raw.calories),
     );
-    const avgHeartRate = parseNum(raw.avgHeartRate ?? raw.heartRate);
+    const avgHeartRate = sanitizeHeartRate(parseNum(raw.avgHeartRate ?? raw.heartRate));
 
     // Deterministic ID prevents duplicate imports if Shortcut runs twice for the same Watch session
     const dedupSeed = `${owner.user_id}:${owner.profile_id}:${activityName.toLowerCase()}:${startedAtIso.slice(0, 16)}`;
@@ -382,21 +578,23 @@ Deno.serve(async (req: Request) => {
     }
 
     const noteParts: string[] = ["Apple Watch"];
-    if (activeCalories !== null && activeCalories > 0) {
-      noteParts.push(`${Math.round(activeCalories)} kcal active`);
+    if (activeCalories !== null) {
+      noteParts.push(`${activeCalories} kcal active`);
     }
-    if (avgHeartRate !== null && avgHeartRate > 0) {
-      noteParts.push(`Avg HR ${Math.round(avgHeartRate)} bpm`);
+    if (avgHeartRate !== null) {
+      noteParts.push(`Avg HR ${avgHeartRate} bpm`);
     }
-    if (distanceMeters !== null && distanceMeters > 0) {
+    if (distanceMeters !== null) {
       const pace = formatPace(durationSeconds, distanceMeters);
       if (pace) noteParts.push(`Pace ${pace}`);
     }
-    if (raw.notes && String(raw.notes).trim()) {
-      noteParts.push(String(raw.notes).trim());
+    const cleanNotes = sanitizeText(raw.notes, 500);
+    if (cleanNotes) {
+      noteParts.push(cleanNotes);
     }
 
-    const workoutTitle = raw.title?.trim() || `${activityName} (Apple Watch)`;
+    const workoutTitle =
+      sanitizeText(raw.title, 120) || sanitizeText(`${activityName} (Apple Watch)`, 120);
 
     entitiesToUpsert.push({
       user_id: owner.user_id,
@@ -457,6 +655,17 @@ Deno.serve(async (req: Request) => {
     });
   }
 
+  if (entitiesToUpsert.length === 0) {
+    return jsonResponse(
+      { ok: true, imported: 0, workouts: [] },
+      200,
+      {
+        "X-RateLimit-Limit": String(RATE_LIMIT_MAX_REQUESTS),
+        "X-RateLimit-Remaining": String(quota.remaining),
+      },
+    );
+  }
+
   const upsertRes = await fetch(
     `${supabaseUrl}/rest/v1/ironlog_entities?on_conflict=user_id,profile_id,entity_type,entity_id`,
     {
@@ -470,29 +679,42 @@ Deno.serve(async (req: Request) => {
   );
 
   if (!upsertRes.ok) {
-    const errText = await upsertRes.text();
-    return new Response(
-      JSON.stringify({ error: `Failed to save synced workout: ${errText}` }),
-      { status: 500, headers: CORS_HEADERS },
-    );
+    const errText = await upsertRes.text().catch(() => "");
+    console.error("apple-health-import upsert failed:", upsertRes.status, errText);
+    return jsonResponse({ error: "Failed to save synced workout" }, 500);
   }
 
-  // Update last_used_at timestamp on token (best effort)
-  await fetch(
-    `${supabaseUrl}/rest/v1/ironlog_webhook_tokens?id=eq.${owner.id}`,
+  // Record atomic import audit (best effort, falls back to PATCH last_used_at)
+  const recordRes = await fetch(
+    `${supabaseUrl}/rest/v1/rpc/record_ironlog_webhook_import`,
     {
+      method: "POST",
+      headers: adminHeaders,
+      body: JSON.stringify({
+        p_token_id: owner.id,
+        p_imported_count: importedSummary.length,
+      }),
+    },
+  ).catch(() => null);
+
+  if (!recordRes || !recordRes.ok) {
+    await fetch(`${supabaseUrl}/rest/v1/ironlog_webhook_tokens?id=eq.${owner.id}`, {
       method: "PATCH",
       headers: adminHeaders,
       body: JSON.stringify({ last_used_at: nowIso }),
-    },
-  ).catch(() => {});
+    }).catch(() => {});
+  }
 
-  return new Response(
-    JSON.stringify({
+  return jsonResponse(
+    {
       ok: true,
       imported: importedSummary.length,
       workouts: importedSummary,
-    }),
-    { status: 200, headers: CORS_HEADERS },
+    },
+    200,
+    {
+      "X-RateLimit-Limit": String(RATE_LIMIT_MAX_REQUESTS),
+      "X-RateLimit-Remaining": String(quota.remaining),
+    },
   );
 });

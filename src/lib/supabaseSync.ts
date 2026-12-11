@@ -731,6 +731,7 @@ export interface AppleWatchTokenMeta {
   hasToken: boolean;
   createdAt: string | null;
   lastUsedAt: string | null;
+  totalImports: number;
   webhookUrl: string;
 }
 
@@ -761,7 +762,7 @@ export async function getAppleWatchTokenMeta(
   const res = await fetch(
     `${baseUrl}/rest/v1/ironlog_webhook_tokens?user_id=eq.${encodeURIComponent(
       config.userId!,
-    )}&profile_id=eq.${encodeURIComponent(profileId)}&select=created_at,last_used_at`,
+    )}&profile_id=eq.${encodeURIComponent(profileId)}&select=created_at,last_used_at,total_imports`,
     {
       headers: {
         apikey: config.supabaseAnonKey,
@@ -770,14 +771,25 @@ export async function getAppleWatchTokenMeta(
     },
   );
   if (!res.ok) {
-    return { hasToken: false, createdAt: null, lastUsedAt: null, webhookUrl };
+    return {
+      hasToken: false,
+      createdAt: null,
+      lastUsedAt: null,
+      totalImports: 0,
+      webhookUrl,
+    };
   }
-  const rows = (await res.json()) as { created_at: string; last_used_at: string | null }[];
+  const rows = (await res.json()) as {
+    created_at: string;
+    last_used_at: string | null;
+    total_imports?: number | null;
+  }[];
   const row = rows[0];
   return {
     hasToken: Boolean(row),
     createdAt: row?.created_at ?? null,
     lastUsedAt: row?.last_used_at ?? null,
+    totalImports: row?.total_imports ?? 0,
     webhookUrl,
   };
 }
@@ -808,6 +820,9 @@ export async function generateAppleWatchToken(
         profile_id: profileId,
         token_hash: tokenHash,
         label: "Apple Watch Shortcut",
+        last_used_at: null,
+        window_started_at: null,
+        window_request_count: 0,
       }),
     },
   );
