@@ -45,6 +45,7 @@ export interface AppSettings {
   backup: BackupSettings;
   weeklySchedule?: Record<string, string[]>;
   pinnedExerciseNotes?: Record<string, string>;
+  workoutTags?: Record<string, string[]>;
 }
 
 export interface BootstrapInfo {

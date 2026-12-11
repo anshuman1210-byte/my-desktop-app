@@ -71,6 +71,8 @@ pub struct AppSettings {
     pub weekly_schedule: HashMap<String, Vec<String>>,
     #[serde(default)]
     pub pinned_exercise_notes: HashMap<String, String>,
+    #[serde(default)]
+    pub workout_tags: HashMap<String, Vec<String>>,
 }
 
 impl Default for AppSettings {
@@ -110,6 +112,7 @@ impl Default for AppSettings {
             },
             weekly_schedule: HashMap::new(),
             pinned_exercise_notes: HashMap::new(),
+            workout_tags: HashMap::new(),
         }
     }
 }

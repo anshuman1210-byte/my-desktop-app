@@ -71,6 +71,11 @@ import {
 import { PlateCalcModal } from "../../components/ui/PlateCalcModal";
 import { shareOrDownloadWorkoutCard } from "../../lib/workoutShareCard";
 import {
+  READINESS_TAG_MAP,
+  READINESS_TAGS,
+  tagChipClasses,
+} from "../../lib/readinessTags";
+import {
   ExerciseHistoryModal,
   ExerciseHistoryTarget,
 } from "../../components/ui/ExerciseHistoryModal";
@@ -154,6 +159,7 @@ export function LoggerView() {
   const [inspectingWorkoutId, setInspectingWorkoutId] = useState<string | null>(null);
   const [historySearch, setHistorySearch] = useState("");
   const [historyPrsOnly, setHistoryPrsOnly] = useState(false);
+  const [historyTagFilter, setHistoryTagFilter] = useState<string>("");
   const [historyLimit, setHistoryLimit] = useState(20);
   const [historyViewMode, setHistoryViewMode] = useState<"list" | "calendar">("list");
   const [toastMessage, setToastMessage] = useState<string | null>(null);
@@ -643,6 +649,36 @@ export function LoggerView() {
             </div>
           </div>
 
+          {historyViewMode === "list" &&
+            Object.keys(settings?.workoutTags ?? {}).length > 0 && (
+              <div className="mb-3 flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setHistoryTagFilter("")}
+                  className={`rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition ${
+                    historyTagFilter === ""
+                      ? "border-blue-500 bg-blue-600 text-white"
+                      : "border-slate-200 bg-white text-slate-500 dark:border-slate-800 dark:bg-[#131822]"
+                  }`}
+                >
+                  All Tags
+                </button>
+                {READINESS_TAGS.map((tag) => {
+                  const activeTag = historyTagFilter === tag.id;
+                  return (
+                    <button
+                      key={tag.id}
+                      type="button"
+                      onClick={() => setHistoryTagFilter(activeTag ? "" : tag.id)}
+                      className={`rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition ${tagChipClasses(tag.tone, activeTag)}`}
+                    >
+                      {tag.emoji} {tag.label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
           {historyViewMode === "calendar" ? (
             <WorkoutCalendar
               unit={unit}
@@ -650,15 +686,20 @@ export function LoggerView() {
               onRepeatWorkout={(id) => repeatMut.mutate(id)}
               repeatPending={repeatMut.isPending}
             />
-          ) : (historyQuery.data?.items ?? []).length === 0 ? (
+          ) : (() => {
+            const visibleHistory = (historyQuery.data?.items ?? []).filter((item) => {
+              if (!historyTagFilter) return true;
+              return (settings?.workoutTags?.[item.id] ?? []).includes(historyTagFilter);
+            });
+            return visibleHistory.length === 0 ? (
             <div className="rounded-xl border border-dashed border-slate-300 p-10 text-center text-sm text-slate-500 dark:border-slate-800">
-              {historySearch || historyPrsOnly
+              {historySearch || historyPrsOnly || historyTagFilter
                 ? "No workouts match your current search or filter."
                 : "No completed workouts yet. Hit Start Empty Workout above to log your first session!"}
             </div>
           ) : (
             <div className="space-y-3">
-              {(historyQuery.data?.items ?? []).map((item) => (
+              {visibleHistory.map((item) => (
                 <div
                   key={item.id}
                   onClick={() => setInspectingWorkoutId(item.id)}
@@ -727,12 +768,27 @@ export function LoggerView() {
                   {(() => {
                     const tonnageNote = formatTonnageComparison(item.totalVolumeKg);
                     const bestRows = item.bestSets ?? [];
+                    const itemTags = (settings?.workoutTags?.[item.id] ?? [])
+                      .map((id) => READINESS_TAG_MAP.get(id))
+                      .filter((t): t is NonNullable<typeof t> => Boolean(t));
                     return (
                       <>
-                        {tonnageNote && (
-                          <div className="mt-2.5 inline-flex items-center gap-1.5 rounded-full bg-blue-500/10 px-2.5 py-0.5 text-[11px] font-medium text-blue-600 dark:text-blue-400">
-                            <span>🏋️</span>
-                            <span>{tonnageNote}</span>
+                        {(tonnageNote || itemTags.length > 0) && (
+                          <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                            {tonnageNote && (
+                              <span className="inline-flex items-center gap-1 rounded-full bg-blue-500/10 px-2.5 py-0.5 text-[11px] font-medium text-blue-600 dark:text-blue-400">
+                                <span>🏋️</span>
+                                <span>{tonnageNote}</span>
+                              </span>
+                            )}
+                            {itemTags.map((t) => (
+                              <span
+                                key={t.id}
+                                className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium ${tagChipClasses(t.tone, true)}`}
+                              >
+                                {t.emoji} {t.label}
+                              </span>
+                            ))}
                           </div>
                         )}
 
@@ -804,7 +860,8 @@ export function LoggerView() {
                 </div>
               )}
             </div>
-          )}
+          );
+          })()}
         </section>
 
         {inspectingWorkoutId && (
@@ -2414,11 +2471,36 @@ function FinishWorkoutModal({
   onClose: () => void;
   onFinished: (summary: WorkoutFinishSummary) => void;
 }) {
+  const settings = useSettingsStore((s) => s.settings);
+  const saveSettings = useSettingsStore((s) => s.save);
   const [notes, setNotes] = useState(workout.notes ?? "");
   const [updateRoutine, setUpdateRoutine] = useState(false);
+  const [selectedTags, setSelectedTags] = useState<string[]>(() =>
+    workout.title.toLowerCase().includes("deload") ? ["deload"] : [],
+  );
+
+  const toggleTag = (tagId: string) => {
+    setSelectedTags((prev) =>
+      prev.includes(tagId) ? prev.filter((id) => id !== tagId) : [...prev, tagId],
+    );
+  };
 
   const finishMut = useMutation({
-    mutationFn: () => ipc.finishWorkout(workout.id, notes.trim() || null, updateRoutine),
+    mutationFn: async () => {
+      const summary = await ipc.finishWorkout(
+        workout.id,
+        notes.trim() || null,
+        updateRoutine,
+      );
+      if (settings && selectedTags.length > 0) {
+        const nextTags = {
+          ...(settings.workoutTags ?? {}),
+          [workout.id]: selectedTags,
+        };
+        await saveSettings({ ...settings, workoutTags: nextTags });
+      }
+      return summary;
+    },
     onSuccess: onFinished,
   });
 
@@ -2431,6 +2513,27 @@ function FinishWorkoutModal({
         <p className="mt-1 text-xs text-slate-500">
           Completed working sets will be saved to your history and checked for Personal Records.
         </p>
+
+        <div className="mt-4">
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+            Session Readiness &amp; Tags
+          </div>
+          <div className="mt-2 flex flex-wrap gap-1.5">
+            {READINESS_TAGS.map((tag) => {
+              const active = selectedTags.includes(tag.id);
+              return (
+                <button
+                  key={tag.id}
+                  type="button"
+                  onClick={() => toggleTag(tag.id)}
+                  className={`rounded-full border px-2.5 py-1 text-xs font-medium transition ${tagChipClasses(tag.tone, active)}`}
+                >
+                  {tag.emoji} {tag.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
 
         <textarea
           rows={3}

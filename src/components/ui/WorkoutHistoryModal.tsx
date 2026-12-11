@@ -4,6 +4,7 @@ import { Calendar, Clock, Plus, Save, Share2, Trash2, X } from "lucide-react";
 import { Exercise, ipc, WorkoutDetail } from "../../lib/ipc";
 import { formatDuration, formatVolume } from "../../lib/units";
 import { shareOrDownloadWorkoutCard } from "../../lib/workoutShareCard";
+import { READINESS_TAGS, tagChipClasses } from "../../lib/readinessTags";
 import { useSettingsStore } from "../../stores/useSettingsStore";
 import { useSyncStore } from "../../stores/useSyncStore";
 import { SetRowEditor } from "../../features/logger/LoggerView";
@@ -18,6 +19,7 @@ export function WorkoutHistoryModal({
 }) {
   const queryClient = useQueryClient();
   const settings = useSettingsStore((s) => s.settings);
+  const saveSettings = useSettingsStore((s) => s.save);
   const unit = settings?.units.weight ?? "kg";
   const distanceUnit = settings?.units.distance ?? "km";
   const showRpe = settings?.logger.showRpeColumn ?? true;
@@ -227,6 +229,39 @@ export function WorkoutHistoryModal({
                   placeholder="Add or edit workout notes..."
                   className="mt-2 w-full rounded-lg border border-slate-200 bg-white p-2 text-xs text-slate-900 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-[#131822] dark:text-slate-100"
                 />
+                {settings && (
+                  <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                    {READINESS_TAGS.map((tag) => {
+                      const currentTags = settings.workoutTags?.[workoutId] ?? [];
+                      const active = currentTags.includes(tag.id);
+                      return (
+                        <button
+                          key={tag.id}
+                          type="button"
+                          onClick={() => {
+                            const nextList = active
+                              ? currentTags.filter((id) => id !== tag.id)
+                              : [...currentTags, tag.id];
+                            const nextMap = { ...(settings.workoutTags ?? {}) };
+                            if (nextList.length > 0) {
+                              nextMap[workoutId] = nextList;
+                            } else {
+                              delete nextMap[workoutId];
+                            }
+                            void saveSettings({ ...settings, workoutTags: nextMap }).then(
+                              () => {
+                                useSyncStore.getState().scheduleSync(queryClient);
+                              },
+                            );
+                          }}
+                          className={`rounded-full border px-2 py-0.5 text-[11px] font-medium transition ${tagChipClasses(tag.tone, active)}`}
+                        >
+                          {tag.emoji} {tag.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
 
               <p className="text-[11px] text-slate-500">

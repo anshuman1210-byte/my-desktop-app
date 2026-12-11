@@ -40,6 +40,7 @@ import {
   kgToLb,
 } from "../../lib/units";
 import { useSettingsStore } from "../../stores/useSettingsStore";
+import { READINESS_TAGS, tagChipClasses } from "../../lib/readinessTags";
 import { MuscleHeatmapSvg } from "./MuscleHeatmapSvg";
 
 const RANGES: { label: string; days: number | null }[] = [
@@ -117,6 +118,11 @@ export function AnalyticsView() {
   const fatigueQuery = useQuery({
     queryKey: ["analyticsFatigue"],
     queryFn: ipc.getFatigueCheck,
+  });
+
+  const taggedWorkoutsQuery = useQuery({
+    queryKey: ["workoutHistory", "", false, 200],
+    queryFn: () => ipc.listWorkouts({ limit: 200, offset: 0 }),
   });
 
   const exercisesQuery = useQuery({
@@ -1558,6 +1564,72 @@ export function AnalyticsView() {
             </div>
           )}
       </section>
+
+      {/* Performance by Readiness Tag */}
+      {(() => {
+        const tagMap = settings?.workoutTags ?? {};
+        const items = taggedWorkoutsQuery.data?.items ?? [];
+        const rows = READINESS_TAGS.map((tag) => {
+          const matching = items.filter((w) => (tagMap[w.id] ?? []).includes(tag.id));
+          if (matching.length === 0) return null;
+          const avgVol =
+            matching.reduce((sum, w) => sum + w.totalVolumeKg, 0) / matching.length;
+          const avgDur =
+            matching.reduce((sum, w) => sum + w.durationSeconds, 0) / matching.length;
+          const prSessions = matching.filter((w) => w.prCount > 0).length;
+          const prRate = Math.round((prSessions / matching.length) * 100);
+          return { tag, count: matching.length, avgVol, avgDur, prRate };
+        }).filter((r): r is NonNullable<typeof r> => r !== null);
+
+        if (rows.length === 0) return null;
+        return (
+          <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800/80 dark:bg-[#131822]">
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              Performance by Readiness Tag
+            </h2>
+            <p className="text-xs text-slate-500">
+              See how sleep, energy, stress, and deload tags correlate with your session volume and PR rate.
+            </p>
+            <div className="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+              {rows.map(({ tag, count, avgVol, avgDur, prRate }) => (
+                <div
+                  key={tag.id}
+                  className="rounded-lg border border-slate-200/80 bg-slate-50 p-3 dark:border-slate-800 dark:bg-[#0B0E14]"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span
+                      className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold ${tagChipClasses(tag.tone, true)}`}
+                    >
+                      {tag.emoji} {tag.label}
+                    </span>
+                    <span className="text-[11px] text-slate-500">
+                      {count} session{count === 1 ? "" : "s"}
+                    </span>
+                  </div>
+                  <div className="mt-2.5 grid grid-cols-3 gap-2 font-mono text-xs">
+                    <div>
+                      <div className="text-[10px] text-slate-400">Avg Vol</div>
+                      <div className="font-bold text-slate-900 dark:text-slate-100">
+                        {formatVolume(avgVol, unit)}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[10px] text-slate-400">Avg Time</div>
+                      <div className="font-bold text-slate-900 dark:text-slate-100">
+                        {formatDuration(Math.round(avgDur))}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[10px] text-slate-400">PR Rate</div>
+                      <div className="font-bold text-amber-500">{prRate}%</div>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
+        );
+      })()}
 
       {/* Personal Records Ledger */}
       <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800/80 dark:bg-[#131822]">
