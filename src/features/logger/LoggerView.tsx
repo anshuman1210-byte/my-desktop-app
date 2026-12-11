@@ -21,6 +21,7 @@ import {
   RotateCcw,
   Search,
   Share2,
+  Square,
   StickyNote,
   Timer,
   Trash2,
@@ -80,6 +81,18 @@ const SET_TYPE_BADGE: Record<SetType, { label: string; cls: string }> = {
   dropset: { label: "D", cls: "bg-violet-500/15 text-violet-400" },
   failure: { label: "F", cls: "bg-rose-500/15 text-rose-400" },
 };
+
+const RPE_CHOICES: { value: number; rir: string }[] = [
+  { value: 6, rir: "4+ left" },
+  { value: 6.5, rir: "3–4 left" },
+  { value: 7, rir: "3 left" },
+  { value: 7.5, rir: "2–3 left" },
+  { value: 8, rir: "2 left" },
+  { value: 8.5, rir: "1–2 left" },
+  { value: 9, rir: "1 left" },
+  { value: 9.5, rir: "0–1 left" },
+  { value: 10, rir: "Max" },
+];
 
 export function LoggerView() {
   const queryClient = useQueryClient();
@@ -1614,6 +1627,39 @@ export function SetRowEditor({
   );
   const [saveError, setSaveError] = useState<string | null>(null);
   const [isRowFocused, setIsRowFocused] = useState(false);
+  const [showRpePicker, setShowRpePicker] = useState(false);
+  const [swRunning, setSwRunning] = useState(false);
+  const [swStartMs, setSwStartMs] = useState<number | null>(null);
+  const [swBaseSec, setSwBaseSec] = useState(0);
+
+  useEffect(() => {
+    if (!swRunning || swStartMs === null) return;
+    const id = window.setInterval(() => {
+      const elapsed = swBaseSec + Math.max(0, Math.floor((Date.now() - swStartMs) / 1000));
+      setDurationStr(formatDurationInput(elapsed));
+    }, 250);
+    return () => window.clearInterval(id);
+  }, [swRunning, swStartMs, swBaseSec]);
+
+  const toggleStopwatch = () => {
+    if (swRunning && swStartMs !== null) {
+      const elapsed = Math.max(
+        1,
+        swBaseSec + Math.floor((Date.now() - swStartMs) / 1000),
+      );
+      const formatted = formatDurationInput(elapsed);
+      setSwRunning(false);
+      setSwStartMs(null);
+      setSwBaseSec(0);
+      setDurationStr(formatted);
+      void persist({ durationStr: formatted });
+    } else {
+      const existing = parseDurationInput(durationStr) ?? 0;
+      setSwBaseSec(existing);
+      setSwStartMs(Date.now());
+      setSwRunning(true);
+    }
+  };
 
   useEffect(() => {
     setWeightStr(displayWeightNumber(setRow.weightKg, unit));
@@ -1872,17 +1918,41 @@ export function SetRowEditor({
             />
           </div>
         ) : exerciseType === "duration" ? (
-          <div className="col-span-5 sm:col-span-4">
+          <div className="col-span-5 flex items-center gap-1 sm:col-span-4">
             <input
               type="text"
               inputMode="decimal"
               value={durationStr}
-              onChange={(e) => setDurationStr(e.target.value)}
-              onBlur={() => void persist()}
+              onChange={(e) => {
+                if (swRunning) {
+                  setSwRunning(false);
+                  setSwStartMs(null);
+                }
+                setDurationStr(e.target.value);
+              }}
+              onBlur={() => {
+                if (!swRunning) void persist();
+              }}
               onKeyDown={handleInputKeyDown}
-              placeholder="e.g. 60 or 1:30"
-              className="w-full rounded-md border border-slate-200 bg-slate-50 px-1.5 py-2 text-base font-medium text-slate-900 focus:border-blue-500 focus:outline-none sm:px-2 md:py-1 md:text-xs dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
+              placeholder="0:60"
+              className="w-full min-w-0 rounded-md border border-slate-200 bg-slate-50 px-1.5 py-2 text-base font-medium text-slate-900 focus:border-blue-500 focus:outline-none sm:px-2 md:py-1 md:text-xs dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
             />
+            <button
+              type="button"
+              onClick={toggleStopwatch}
+              title={swRunning ? "Stop & save hold time" : "Start live stopwatch for this set"}
+              className={`flex h-9 w-8 shrink-0 items-center justify-center rounded-md border transition md:h-7 md:w-7 ${
+                swRunning
+                  ? "animate-pulse border-rose-500/50 bg-rose-500/15 text-rose-500"
+                  : "border-slate-200 bg-slate-100 text-slate-600 hover:border-blue-500 hover:text-blue-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
+              }`}
+            >
+              {swRunning ? (
+                <Square className="h-3 w-3 fill-current" />
+              ) : (
+                <Play className="h-3 w-3 fill-current" />
+              )}
+            </button>
           </div>
         ) : exerciseType === "distance_duration" ? (
           <>
@@ -1900,17 +1970,41 @@ export function SetRowEditor({
                 className="w-full rounded-md border border-slate-200 bg-slate-50 px-1.5 py-2 text-base font-medium text-slate-900 focus:border-blue-500 focus:outline-none sm:px-2 md:py-1 md:text-xs dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
               />
             </div>
-            <div className="col-span-2">
+            <div className="col-span-2 flex items-center gap-1">
               <input
                 type="text"
                 inputMode="decimal"
                 value={durationStr}
-                onChange={(e) => setDurationStr(e.target.value)}
-                onBlur={() => void persist()}
+                onChange={(e) => {
+                  if (swRunning) {
+                    setSwRunning(false);
+                    setSwStartMs(null);
+                  }
+                  setDurationStr(e.target.value);
+                }}
+                onBlur={() => {
+                  if (!swRunning) void persist();
+                }}
                 onKeyDown={handleInputKeyDown}
                 placeholder="m:ss"
-                className="w-full rounded-md border border-slate-200 bg-slate-50 px-1.5 py-2 text-base font-medium text-slate-900 focus:border-blue-500 focus:outline-none sm:px-2 md:py-1 md:text-xs dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
+                className="w-full min-w-0 rounded-md border border-slate-200 bg-slate-50 px-1.5 py-2 text-base font-medium text-slate-900 focus:border-blue-500 focus:outline-none sm:px-2 md:py-1 md:text-xs dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
               />
+              <button
+                type="button"
+                onClick={toggleStopwatch}
+                title={swRunning ? "Stop & save time" : "Start live stopwatch"}
+                className={`hidden h-7 w-6 shrink-0 items-center justify-center rounded-md border transition sm:flex ${
+                  swRunning
+                    ? "animate-pulse border-rose-500/50 bg-rose-500/15 text-rose-500"
+                    : "border-slate-200 bg-slate-100 text-slate-500 hover:text-blue-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
+                }`}
+              >
+                {swRunning ? (
+                  <Square className="h-2.5 w-2.5 fill-current" />
+                ) : (
+                  <Play className="h-2.5 w-2.5 fill-current" />
+                )}
+              </button>
             </div>
           </>
         ) : (
@@ -1956,26 +2050,24 @@ export function SetRowEditor({
 
         {showRpe && (
           <div className="col-span-2">
-            <input
-              type="number"
-              inputMode="decimal"
-              min={5}
-              max={10}
-              step={0.5}
-              value={rpeStr}
-              onChange={(e) => {
-                setRpeStr(e.target.value);
-                if (saveError) setSaveError(null);
-              }}
-              onBlur={() => void persist()}
-              onKeyDown={handleInputKeyDown}
-              placeholder="—"
-              className={`w-full rounded-md border bg-slate-50 px-1.5 py-2 text-base text-slate-900 focus:border-blue-500 focus:outline-none sm:px-2 md:py-1 md:text-xs dark:bg-[#0B0E14] dark:text-slate-100 ${
-                saveError
-                  ? "border-rose-500 dark:border-rose-500"
-                  : "border-slate-200 dark:border-slate-700"
+            <button
+              type="button"
+              onClick={() => setShowRpePicker((v) => !v)}
+              title="Tap to pick RPE / Reps in Reserve"
+              className={`w-full rounded-md border px-1.5 py-2 text-center font-mono text-sm font-semibold transition md:py-1 md:text-xs ${
+                showRpePicker
+                  ? "border-blue-500 bg-blue-500/15 text-blue-500"
+                  : rpeStr
+                    ? Number(rpeStr) >= 9.5
+                      ? "border-rose-500/40 bg-rose-500/10 text-rose-500"
+                      : Number(rpeStr) >= 8
+                        ? "border-amber-500/40 bg-amber-500/10 text-amber-500"
+                        : "border-emerald-500/40 bg-emerald-500/10 text-emerald-500"
+                    : "border-slate-200 bg-slate-50 text-slate-400 hover:border-blue-500/50 dark:border-slate-700 dark:bg-[#0B0E14]"
               }`}
-            />
+            >
+              {rpeStr || "—"}
+            </button>
           </div>
         )}
 
@@ -2011,6 +2103,67 @@ export function SetRowEditor({
           </button>
         </div>
       </div>
+
+      {showRpePicker && showRpe && (
+        <div className="rounded-xl border border-blue-500/25 bg-slate-50 p-2.5 dark:bg-[#0B0E14]">
+          <div className="mb-1.5 flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+            <span>Select RPE (Reps in Reserve)</span>
+            <div className="flex items-center gap-2">
+              {rpeStr && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRpeStr("");
+                    setShowRpePicker(false);
+                    void persist({ rpeStr: "" });
+                  }}
+                  className="text-rose-500 hover:underline"
+                >
+                  Clear
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setShowRpePicker(false)}
+                className="text-slate-400 hover:text-slate-200"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+          <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-5">
+            {RPE_CHOICES.map((opt) => {
+              const selected = Number(rpeStr) === opt.value;
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  onClick={() => {
+                    const next = String(opt.value);
+                    setRpeStr(next);
+                    setShowRpePicker(false);
+                    void persist({ rpeStr: next });
+                  }}
+                  className={`flex flex-col items-center rounded-lg border px-2 py-1.5 transition ${
+                    selected
+                      ? "border-blue-500 bg-blue-600 text-white"
+                      : "border-slate-200 bg-white text-slate-800 hover:border-blue-500/60 dark:border-slate-800 dark:bg-[#131822] dark:text-slate-100"
+                  }`}
+                >
+                  <span className="font-mono text-xs font-bold">{opt.value}</span>
+                  <span
+                    className={`text-[9px] ${
+                      selected ? "text-blue-100" : "text-slate-400"
+                    }`}
+                  >
+                    {opt.rir}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {isRowFocused && (supportsWeightStepper || supportsRepsStepper) && (
         <div
