@@ -1,12 +1,16 @@
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use chrono::Utc;
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OpenFlags, params};
 use serde::Deserialize;
 
 use crate::error::{AppError, AppResult};
+
+const SQLITE_MAGIC_HEADER: &[u8; 16] = b"SQLite format 3\0";
+const MAX_RESTORE_DB_BYTES: u64 = 256 * 1024 * 1024; // 256 MB
 
 const MIGRATION_0001_INIT: &str = include_str!("migrations/0001_init.sql");
 const MIGRATION_0002_CLOUD_SYNC: &str = include_str!("migrations/0002_cloud_sync.sql");
@@ -78,37 +82,11 @@ impl Database {
     }
 
     /// Safely replaces the active profile's SQLite database file with `backup_path`,
-    /// after validating the backup file and checkpointing/closing the active connection.
+    /// after rejecting symlinks, checking the SQLite 3 magic header and `PRAGMA quick_check`,
+    /// and checkpointing/closing the active connection.
     pub fn restore_from(&self, backup_path: impl AsRef<Path>) -> AppResult<()> {
         let backup_path = backup_path.as_ref();
-        if !backup_path.is_file() {
-            return Err(AppError::NotFound(format!(
-                "Backup file not found: {}",
-                backup_path.display()
-            )));
-        }
-
-        // Validate backup SQLite file before touching active database
-        {
-            let check_conn = Connection::open(backup_path)?;
-            let integrity: String =
-                check_conn.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
-            if integrity.to_lowercase() != "ok" {
-                return Err(AppError::Validation(format!(
-                    "Backup failed SQLite integrity check: {integrity}"
-                )));
-            }
-            let has_workouts: i64 = check_conn.query_row(
-                "SELECT COUNT(1) FROM sqlite_master WHERE type = 'table' AND name = 'workouts'",
-                [],
-                |r| r.get(0),
-            )?;
-            if has_workouts == 0 {
-                return Err(AppError::Validation(
-                    "Selected file is not a valid IronLog database backup".to_string(),
-                ));
-            }
-        }
+        Self::validate_backup_file(backup_path)?;
 
         let mut guard = self
             .inner
@@ -133,7 +111,66 @@ impl Database {
         let _ = fs::remove_file(PathBuf::from(shm_os));
 
         fs::copy(backup_path, &target_path)?;
+        crate::io::restrict_file_permissions(&target_path);
         guard.conn = Self::open_and_init_conn(&target_path)?;
+        Ok(())
+    }
+
+    /// Validates that `backup_path` is a regular (non-symlink) SQLite 3 file containing
+    /// an IronLog schema that passes `PRAGMA quick_check`.
+    pub fn validate_backup_file(backup_path: &Path) -> AppResult<()> {
+        let meta = fs::symlink_metadata(backup_path).map_err(|_| {
+            AppError::NotFound(format!("Backup file not found: {}", backup_path.display()))
+        })?;
+        if meta.file_type().is_symlink() {
+            return Err(AppError::Validation(
+                "Refusing to restore database backup through a symbolic link".to_string(),
+            ));
+        }
+        if !meta.file_type().is_file() {
+            return Err(AppError::Validation(
+                "Selected backup path is not a regular file".to_string(),
+            ));
+        }
+        if meta.len() < 100 || meta.len() > MAX_RESTORE_DB_BYTES {
+            return Err(AppError::Validation(
+                "Backup file size is outside allowed SQLite bounds".to_string(),
+            ));
+        }
+
+        let mut header = [0u8; 16];
+        {
+            let mut f = fs::File::open(backup_path)?;
+            f.read_exact(&mut header).map_err(|_| {
+                AppError::Validation("Backup file is truncated or unreadable".to_string())
+            })?;
+        }
+        if &header != SQLITE_MAGIC_HEADER {
+            return Err(AppError::Validation(
+                "Selected file does not have a valid SQLite 3 header".to_string(),
+            ));
+        }
+
+        let check_conn = Connection::open_with_flags(
+            backup_path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        let integrity: String = check_conn.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
+        if integrity.to_lowercase() != "ok" {
+            return Err(AppError::Validation(format!(
+                "Backup failed SQLite integrity check: {integrity}"
+            )));
+        }
+        let has_workouts: i64 = check_conn.query_row(
+            "SELECT COUNT(1) FROM sqlite_master WHERE type = 'table' AND name = 'workouts'",
+            [],
+            |r| r.get(0),
+        )?;
+        if has_workouts == 0 {
+            return Err(AppError::Validation(
+                "Selected file is not a valid IronLog database backup".to_string(),
+            ));
+        }
         Ok(())
     }
 
@@ -174,10 +211,22 @@ impl Database {
             fs::create_dir_all(parent)?;
         }
         let mut conn = Connection::open(path)?;
+        crate::io::restrict_file_permissions(path);
         Self::configure_pragmas(&conn)?;
         Self::run_migrations_on(&mut conn)?;
         Self::seed_catalog_on(&mut conn)?;
+        Self::restrict_sidecar_permissions(path);
         Ok(conn)
+    }
+
+    fn restrict_sidecar_permissions(path: &Path) {
+        let mut wal_os = path.as_os_str().to_os_string();
+        wal_os.push("-wal");
+        crate::io::restrict_file_permissions(&PathBuf::from(wal_os));
+
+        let mut shm_os = path.as_os_str().to_os_string();
+        shm_os.push("-shm");
+        crate::io::restrict_file_permissions(&PathBuf::from(shm_os));
     }
 
     fn configure_pragmas(conn: &Connection) -> AppResult<()> {
@@ -315,5 +364,29 @@ mod tests {
         assert_eq!(muscles, 19);
         assert!(exercises >= 60, "expected at least 60 seeded exercises, got {exercises}");
         assert_eq!(metrics, 15);
+    }
+
+    #[test]
+    fn validate_backup_file_rejects_non_sqlite_and_symlinks() {
+        let temp_dir =
+            std::env::temp_dir().join(format!("ironlog-db-sec-test-{}", uuid::Uuid::now_v7()));
+        fs::create_dir_all(&temp_dir).unwrap();
+
+        let fake_path = temp_dir.join("not-a-db.db");
+        fs::write(&fake_path, vec![b'A'; 256]).unwrap();
+        assert!(Database::validate_backup_file(&fake_path).is_err());
+
+        let valid_path = temp_dir.join("valid.db");
+        let _db = Database::open(&valid_path).unwrap();
+        assert!(Database::validate_backup_file(&valid_path).is_ok());
+
+        #[cfg(unix)]
+        {
+            let link_path = temp_dir.join("symlink.db");
+            std::os::unix::fs::symlink(&valid_path, &link_path).unwrap();
+            assert!(Database::validate_backup_file(&link_path).is_err());
+        }
+
+        let _ = fs::remove_dir_all(&temp_dir);
     }
 }

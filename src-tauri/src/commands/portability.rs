@@ -94,6 +94,7 @@ fn create_safety_snapshot(app: &AppHandle, db: &Database, prefix: &str) -> AppRe
         conn.execute("VACUUM INTO ?1", params![safety_str])?;
         Ok(())
     })?;
+    crate::io::restrict_file_permissions(&safety_dest);
     Ok(safety_name)
 }
 
@@ -246,6 +247,7 @@ pub fn run_sqlite_backup(
         conn.execute("VACUUM INTO ?1", params![dest_str])?;
         Ok(())
     })?;
+    crate::io::restrict_file_permissions(&dest);
 
     // Prune older .db backups beyond retention_count
     let retention = settings.backup.retention_count.max(1) as usize;
@@ -299,16 +301,25 @@ pub fn backup_restore_sqlite(
 
     let dir = backups_dir(&app)?;
     let source = dir.join(trimmed);
-    if !source.is_file() {
-        return Err(AppError::NotFound(format!(
-            "Backup file {trimmed} not found"
-        )));
+    let meta = fs::symlink_metadata(&source)
+        .map_err(|_| AppError::NotFound(format!("Backup file {trimmed} not found")))?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Err(AppError::Validation(
+            "Backup must be a regular file inside the backups directory".to_string(),
+        ));
+    }
+    let canonical_dir = fs::canonicalize(&dir)?;
+    let canonical_source = fs::canonicalize(&source)?;
+    if !canonical_source.starts_with(&canonical_dir) {
+        return Err(AppError::Validation(
+            "Backup file escapes the backups directory".to_string(),
+        ));
     }
 
     // Create a safety snapshot before replacing the active database
     let safety_name = create_safety_snapshot(&app, &db, "pre-restore")?;
 
-    db.restore_from(&source)?;
+    db.restore_from(&canonical_source)?;
     Ok(safety_name)
 }
 
