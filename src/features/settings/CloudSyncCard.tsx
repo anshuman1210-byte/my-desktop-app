@@ -190,8 +190,19 @@ export function CloudSyncCard() {
       setError("Enter your Supabase Publishable / Anon Key.");
       return;
     }
-    if (!email.trim() || password.length < 6) {
-      setError("Enter a valid email and a password of at least 6 characters.");
+    if (!email.trim()) {
+      setError("Enter a valid email address.");
+      return;
+    }
+    if (authMode === "signup") {
+      if (password.length < 10 || !/[A-Za-z]/.test(password) || !/\d/.test(password)) {
+        setError(
+          "New accounts require a password of at least 10 characters containing letters and numbers.",
+        );
+        return;
+      }
+    } else if (password.length < 6) {
+      setError("Enter your password (at least 6 characters).");
       return;
     }
 
@@ -308,6 +319,12 @@ export function CloudSyncCard() {
               Go to <strong>Project Settings → API</strong>, copy your{" "}
               <strong>Project URL</strong> and <strong>Publishable / Anon Key</strong>{" "}
               below, and sign in with the same email &amp; password on both Mac and iPhone.
+            </li>
+            <li>
+              <strong>Personal-use tip:</strong> After creating your account, disable{" "}
+              <em>Allow new users to sign up</em> in{" "}
+              <strong>Supabase Auth → Sign In / Providers</strong> so nobody else can register
+              on your personal backend.
             </li>
           </ol>
         </div>
@@ -728,7 +745,11 @@ export function CloudSyncCard() {
                 autoComplete={authMode === "signin" ? "current-password" : "new-password"}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder="Minimum 6 characters"
+                placeholder={
+                  authMode === "signup"
+                    ? "10+ chars with letters & numbers"
+                    : "Enter your password"
+                }
                 className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
               />
             </div>

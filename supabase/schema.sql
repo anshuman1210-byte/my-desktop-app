@@ -135,10 +135,19 @@ create policy "ironlog_entities_delete_own"
   to authenticated
   using ((select auth.uid()) = user_id);
 
--- 4. Private Storage Bucket for Progress Photos (SELECT + INSERT + UPDATE + DELETE for upsert support)
-insert into storage.buckets (id, name, public)
-values ('ironlog-photos', 'ironlog-photos', false)
-on conflict (id) do nothing;
+-- 4. Private Storage Bucket for Progress Photos (10 MB cap, JPEG/PNG/WebP only)
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values (
+  'ironlog-photos',
+  'ironlog-photos',
+  false,
+  10485760,
+  array['image/jpeg', 'image/png', 'image/webp']
+)
+on conflict (id) do update
+  set public = false,
+      file_size_limit = 10485760,
+      allowed_mime_types = array['image/jpeg', 'image/png', 'image/webp'];
 
 drop policy if exists "ironlog_photos_select_own" on storage.objects;
 create policy "ironlog_photos_select_own"
@@ -314,3 +323,57 @@ create policy "ironlog_webhook_tokens_delete_own"
   on public.ironlog_webhook_tokens for delete
   to authenticated
   using ((select auth.uid()) = user_id);
+
+-- 6. Server-Side Payload Size & Field Bounds (Abuse Prevention)
+do $$
+begin
+  if not exists (
+    select 1 from pg_constraint where conname = 'chk_ironlog_entities_payload_size'
+  ) then
+    alter table public.ironlog_entities
+      add constraint chk_ironlog_entities_payload_size
+      check (octet_length(payload::text) <= 262144);
+  end if;
+
+  if not exists (
+    select 1 from pg_constraint where conname = 'chk_ironlog_entities_ids_len'
+  ) then
+    alter table public.ironlog_entities
+      add constraint chk_ironlog_entities_ids_len
+      check (char_length(profile_id) between 1 and 64 and char_length(entity_id) between 1 and 128);
+  end if;
+
+  if not exists (
+    select 1 from pg_constraint where conname = 'chk_ironlog_profiles_settings_size'
+  ) then
+    alter table public.ironlog_profiles
+      add constraint chk_ironlog_profiles_settings_size
+      check (octet_length(settings::text) <= 65536);
+  end if;
+
+  if not exists (
+    select 1 from pg_constraint where conname = 'chk_ironlog_profiles_bounds'
+  ) then
+    alter table public.ironlog_profiles
+      add constraint chk_ironlog_profiles_bounds
+      check (
+        char_length(profile_id) between 1 and 64
+        and char_length(name) between 1 and 80
+        and char_length(bio) <= 500
+        and weekly_target_workouts between 1 and 14
+      );
+  end if;
+
+  if not exists (
+    select 1 from pg_constraint where conname = 'chk_ironlog_webhook_tokens_bounds'
+  ) then
+    alter table public.ironlog_webhook_tokens
+      add constraint chk_ironlog_webhook_tokens_bounds
+      check (
+        char_length(profile_id) between 1 and 64
+        and char_length(token_hash) = 64
+        and char_length(label) between 1 and 80
+      );
+  end if;
+end
+$$;
