@@ -942,3 +942,186 @@ pub fn analytics_cardio_summary(
         })
     })
 }
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PeriodMetricsDto {
+    pub workouts: i64,
+    pub volume_kg: f64,
+    pub working_sets: i64,
+    pub duration_seconds: i64,
+    pub pr_count: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RadarMusclePointDto {
+    pub axis: String,
+    pub current_sets: f64,
+    pub previous_sets: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PeriodComparisonDto {
+    pub period_days: i64,
+    pub current: PeriodMetricsDto,
+    pub previous: PeriodMetricsDto,
+    pub radar: Vec<RadarMusclePointDto>,
+}
+
+fn radar_axis_for_muscle(muscle_id: &str) -> Option<&'static str> {
+    match muscle_id {
+        "chest" => Some("Chest"),
+        "lats" | "upper_back" | "traps" | "lower_back" => Some("Back"),
+        "front_delts" | "side_delts" | "rear_delts" => Some("Shoulders"),
+        "biceps" | "triceps" | "forearms" => Some("Arms"),
+        "quads" | "hamstrings" | "glutes" | "adductors" | "calves" => Some("Legs"),
+        "abs" | "obliques" => Some("Core"),
+        _ => None,
+    }
+}
+
+#[tauri::command]
+pub fn analytics_period_comparison(
+    db: State<'_, Database>,
+    settings_store: State<'_, SettingsStore>,
+    days: Option<i64>,
+) -> AppResult<PeriodComparisonDto> {
+    let settings = settings_store.get()?;
+    let sec_factor = settings.analytics.secondary_muscle_factor;
+    let period_days = days.unwrap_or(30).clamp(7, 365);
+
+    let now = Utc::now();
+    let curr_start = (now - Duration::days(period_days)).to_rfc3339();
+    let prev_start = (now - Duration::days(period_days * 2)).to_rfc3339();
+
+    db.with_conn(|conn| {
+        let query_metrics = |start: &str, end: Option<&str>| -> AppResult<PeriodMetricsDto> {
+            let (workouts, volume_kg, working_sets, duration_seconds): (i64, f64, i64, i64) =
+                match end {
+                    Some(end_ts) => conn.query_row(
+                        "SELECT COUNT(*),
+                                COALESCE(SUM(total_volume_kg), 0.0),
+                                COALESCE(SUM(total_working_sets), 0),
+                                COALESCE(SUM(COALESCE(duration_seconds, 0)), 0)
+                         FROM workouts
+                         WHERE status = 'completed' AND started_at >= ?1 AND started_at < ?2",
+                        params![start, end_ts],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                    )?,
+                    None => conn.query_row(
+                        "SELECT COUNT(*),
+                                COALESCE(SUM(total_volume_kg), 0.0),
+                                COALESCE(SUM(total_working_sets), 0),
+                                COALESCE(SUM(COALESCE(duration_seconds, 0)), 0)
+                         FROM workouts
+                         WHERE status = 'completed' AND started_at >= ?1",
+                        params![start],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                    )?,
+                };
+
+            let pr_count: i64 = match end {
+                Some(end_ts) => conn.query_row(
+                    "SELECT COUNT(*) FROM personal_records
+                     WHERE achieved_at >= ?1 AND achieved_at < ?2",
+                    params![start, end_ts],
+                    |r| r.get(0),
+                )?,
+                None => conn.query_row(
+                    "SELECT COUNT(*) FROM personal_records
+                     WHERE achieved_at >= ?1",
+                    params![start],
+                    |r| r.get(0),
+                )?,
+            };
+
+            Ok(PeriodMetricsDto {
+                workouts,
+                volume_kg: round2(volume_kg),
+                working_sets,
+                duration_seconds,
+                pr_count,
+            })
+        };
+
+        let current = query_metrics(&curr_start, None)?;
+        let previous = query_metrics(&prev_start, Some(&curr_start))?;
+
+        let query_axes =
+            |start: &str, end: Option<&str>| -> AppResult<HashMap<&'static str, f64>> {
+                let mut map: HashMap<&'static str, f64> = HashMap::new();
+                let sql = if end.is_some() {
+                    "SELECT em.muscle_group_id,
+                            SUM(CASE WHEN em.role = 'primary' THEN 1.0 ELSE ?1 END)
+                     FROM workout_sets ws
+                     JOIN workout_exercises we ON ws.workout_exercise_id = we.id
+                     JOIN workouts w ON we.workout_id = w.id
+                     JOIN exercise_muscles em ON we.exercise_id = em.exercise_id
+                     WHERE w.status = 'completed'
+                       AND ws.is_completed = 1
+                       AND ws.set_type != 'warmup'
+                       AND w.started_at >= ?2 AND w.started_at < ?3
+                     GROUP BY em.muscle_group_id"
+                } else {
+                    "SELECT em.muscle_group_id,
+                            SUM(CASE WHEN em.role = 'primary' THEN 1.0 ELSE ?1 END)
+                     FROM workout_sets ws
+                     JOIN workout_exercises we ON ws.workout_exercise_id = we.id
+                     JOIN workouts w ON we.workout_id = w.id
+                     JOIN exercise_muscles em ON we.exercise_id = em.exercise_id
+                     WHERE w.status = 'completed'
+                       AND ws.is_completed = 1
+                       AND ws.set_type != 'warmup'
+                       AND w.started_at >= ?2
+                     GROUP BY em.muscle_group_id"
+                };
+
+                let mut stmt = conn.prepare(sql)?;
+                let mut collect = |mg_id: String, sets: f64| {
+                    if let Some(axis) = radar_axis_for_muscle(&mg_id) {
+                        *map.entry(axis).or_insert(0.0) += sets;
+                    }
+                };
+                if let Some(end_ts) = end {
+                    let rows = stmt.query_map(params![sec_factor, start, end_ts], |r| {
+                        Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?))
+                    })?;
+                    for r in rows {
+                        let (mg_id, sets) = r?;
+                        collect(mg_id, sets);
+                    }
+                } else {
+                    let rows = stmt.query_map(params![sec_factor, start], |r| {
+                        Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?))
+                    })?;
+                    for r in rows {
+                        let (mg_id, sets) = r?;
+                        collect(mg_id, sets);
+                    }
+                }
+                Ok(map)
+            };
+
+        let curr_axes = query_axes(&curr_start, None)?;
+        let prev_axes = query_axes(&prev_start, Some(&curr_start))?;
+
+        let axes = ["Chest", "Back", "Shoulders", "Arms", "Legs", "Core"];
+        let radar = axes
+            .into_iter()
+            .map(|axis| RadarMusclePointDto {
+                axis: axis.to_string(),
+                current_sets: round2(curr_axes.get(axis).copied().unwrap_or(0.0)),
+                previous_sets: round2(prev_axes.get(axis).copied().unwrap_or(0.0)),
+            })
+            .collect();
+
+        Ok(PeriodComparisonDto {
+            period_days,
+            current,
+            previous,
+            radar,
+        })
+    })
+}

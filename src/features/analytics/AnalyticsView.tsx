@@ -6,6 +6,12 @@ import {
   Bar,
   BarChart,
   CartesianGrid,
+  Legend,
+  PolarAngleAxis,
+  PolarGrid,
+  PolarRadiusAxis,
+  Radar,
+  RadarChart,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -85,6 +91,11 @@ export function AnalyticsView() {
   const cardioQuery = useQuery({
     queryKey: ["analyticsCardio", days],
     queryFn: () => ipc.getCardioSummary(days),
+  });
+
+  const comparisonQuery = useQuery({
+    queryKey: ["analyticsPeriodComparison", days],
+    queryFn: () => ipc.getPeriodComparison(days),
   });
 
   const exercisesQuery = useQuery({
@@ -369,6 +380,151 @@ export function AnalyticsView() {
           accent
         />
       </div>
+
+      {/* Muscle Distribution Radar + Period Recap Report Card */}
+      {comparisonQuery.data && (
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+          <section className="rounded-xl border border-slate-200 bg-white p-5 lg:col-span-6 dark:border-slate-800/80 dark:bg-[#131822]">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  Muscle Distribution Radar
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Last {comparisonQuery.data.periodDays}d vs. previous{" "}
+                  {comparisonQuery.data.periodDays}d (fractional effective sets).
+                </p>
+              </div>
+            </div>
+            <div className="mt-3 h-64">
+              {comparisonQuery.data.radar.every(
+                (p) => p.currentSets === 0 && p.previousSets === 0,
+              ) ? (
+                <EmptyChartState message="Complete workouts to compare your muscle distribution radar." />
+              ) : (
+                <ResponsiveContainer width="100%" height="100%">
+                  <RadarChart
+                    cx="50%"
+                    cy="50%"
+                    outerRadius="72%"
+                    data={comparisonQuery.data.radar}
+                  >
+                    <PolarGrid stroke="#334155" strokeOpacity={0.45} />
+                    <PolarAngleAxis
+                      dataKey="axis"
+                      tick={{ fontSize: 11, fill: "#94A3B8" }}
+                    />
+                    <PolarRadiusAxis
+                      tick={{ fontSize: 9, fill: "#64748B" }}
+                      axisLine={false}
+                    />
+                    <Radar
+                      name={`Previous ${comparisonQuery.data.periodDays}d`}
+                      dataKey="previousSets"
+                      stroke="#64748B"
+                      fill="#64748B"
+                      fillOpacity={0.18}
+                      strokeDasharray="4 3"
+                    />
+                    <Radar
+                      name={`Last ${comparisonQuery.data.periodDays}d`}
+                      dataKey="currentSets"
+                      stroke="#3B82F6"
+                      fill="#3B82F6"
+                      fillOpacity={0.34}
+                      strokeWidth={2}
+                    />
+                    <Tooltip
+                      contentStyle={{
+                        backgroundColor: "#0F172A",
+                        borderColor: "#1E293B",
+                        borderRadius: "0.5rem",
+                        fontSize: "12px",
+                      }}
+                    />
+                    <Legend wrapperStyle={{ fontSize: "11px" }} />
+                  </RadarChart>
+                </ResponsiveContainer>
+              )}
+            </div>
+          </section>
+
+          <section className="rounded-xl border border-slate-200 bg-white p-5 lg:col-span-6 dark:border-slate-800/80 dark:bg-[#131822]">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  {comparisonQuery.data.periodDays === 30
+                    ? "Monthly Report Card"
+                    : `${comparisonQuery.data.periodDays}-Day Report Card`}
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Side-by-side comparison against your prior{" "}
+                  {comparisonQuery.data.periodDays} days.
+                </p>
+              </div>
+              <span className="rounded-full bg-blue-500/10 px-2.5 py-0.5 text-[11px] font-semibold text-blue-500">
+                vs. Prior {comparisonQuery.data.periodDays}d
+              </span>
+            </div>
+
+            <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3">
+              <PeriodDeltaTile
+                label="Workouts"
+                value={String(comparisonQuery.data.current.workouts)}
+                current={comparisonQuery.data.current.workouts}
+                previous={comparisonQuery.data.previous.workouts}
+              />
+              <PeriodDeltaTile
+                label="Volume"
+                value={formatVolume(comparisonQuery.data.current.volumeKg, unit)}
+                current={comparisonQuery.data.current.volumeKg}
+                previous={comparisonQuery.data.previous.volumeKg}
+              />
+              <PeriodDeltaTile
+                label="Working Sets"
+                value={String(comparisonQuery.data.current.workingSets)}
+                current={comparisonQuery.data.current.workingSets}
+                previous={comparisonQuery.data.previous.workingSets}
+              />
+              <PeriodDeltaTile
+                label="Total Time"
+                value={formatDuration(comparisonQuery.data.current.durationSeconds)}
+                current={comparisonQuery.data.current.durationSeconds}
+                previous={comparisonQuery.data.previous.durationSeconds}
+              />
+              <PeriodDeltaTile
+                label="New PRs"
+                value={String(comparisonQuery.data.current.prCount)}
+                current={comparisonQuery.data.current.prCount}
+                previous={comparisonQuery.data.previous.prCount}
+              />
+              <div className="rounded-xl border border-slate-200/80 bg-slate-50 p-3 dark:border-slate-800 dark:bg-[#0B0E14]">
+                <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                  Top Focus
+                </div>
+                <div className="mt-1 truncate text-base font-bold text-blue-500">
+                  {(() => {
+                    const top = [...comparisonQuery.data.radar].sort(
+                      (a, b) => b.currentSets - a.currentSets,
+                    )[0];
+                    return top && top.currentSets > 0 ? top.axis : "—";
+                  })()}
+                </div>
+                <div className="mt-1 text-[10px] text-slate-400">
+                  {(() => {
+                    const top = [...comparisonQuery.data.radar].sort(
+                      (a, b) => b.currentSets - a.currentSets,
+                    )[0];
+                    return top && top.currentSets > 0
+                      ? `${top.currentSets} eff. sets`
+                      : "No sets yet";
+                  })()}
+                </div>
+              </div>
+            </div>
+          </section>
+        </div>
+      )}
 
       {/* Weekly Volume + Consistency Heatmap */}
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
@@ -1083,6 +1239,49 @@ function KpiCard({
       >
         {value}
       </div>
+    </div>
+  );
+}
+
+function PeriodDeltaTile({
+  label,
+  value,
+  current,
+  previous,
+}: {
+  label: string;
+  value: string;
+  current: number;
+  previous: number;
+}) {
+  let deltaLabel = "—";
+  let deltaCls = "text-slate-400";
+  if (previous > 0) {
+    const pct = Math.round(((current - previous) / previous) * 100);
+    if (pct > 0) {
+      deltaLabel = `+${pct}%`;
+      deltaCls = "text-emerald-500";
+    } else if (pct < 0) {
+      deltaLabel = `${pct}%`;
+      deltaCls = "text-rose-500";
+    } else {
+      deltaLabel = "0%";
+      deltaCls = "text-slate-400";
+    }
+  } else if (current > 0) {
+    deltaLabel = "New";
+    deltaCls = "text-emerald-500";
+  }
+
+  return (
+    <div className="rounded-xl border border-slate-200/80 bg-slate-50 p-3 dark:border-slate-800 dark:bg-[#0B0E14]">
+      <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+        {label}
+      </div>
+      <div className="mt-1 font-mono text-base font-bold text-slate-900 dark:text-slate-100">
+        {value}
+      </div>
+      <div className={`mt-1 text-[10px] font-semibold ${deltaCls}`}>{deltaLabel}</div>
     </div>
   );
 }

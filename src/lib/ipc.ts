@@ -507,6 +507,8 @@ export const ipc = {
   getMuscleRecovery: () => invoke<MuscleRecovery[]>("analytics_muscle_recovery"),
   getCardioSummary: (days?: number | null) =>
     invoke<CardioAnalytics>("analytics_cardio_summary", { days: days ?? null }),
+  getPeriodComparison: (days?: number | null) =>
+    invoke<PeriodComparison>("analytics_period_comparison", { days: days ?? null }),
 
   // Measurements & Photos
   listMeasurementMetrics: () =>
@@ -871,6 +873,27 @@ export interface CardioAnalytics {
   cardioSessions: number;
   weekly: CardioWeeklyPoint[];
   recentSessions: CardioSessionItem[];
+}
+
+export interface PeriodMetrics {
+  workouts: number;
+  volumeKg: number;
+  workingSets: number;
+  durationSeconds: number;
+  prCount: number;
+}
+
+export interface RadarMusclePoint {
+  axis: string;
+  currentSets: number;
+  previousSets: number;
+}
+
+export interface PeriodComparison {
+  periodDays: number;
+  current: PeriodMetrics;
+  previous: PeriodMetrics;
+  radar: RadarMusclePoint[];
 }
 
 export interface ExerciseProgressPoint {
