@@ -78,6 +78,7 @@ pub struct ProgressPhotoDto {
 pub struct SavePhotoPayload {
     pub data_base64: String,
     pub thumb_base64: Option<String>,
+    #[allow(dead_code)]
     pub mime_type: String,
     pub pose: String,
     pub recorded_at: Option<String>,
@@ -350,6 +351,40 @@ pub(crate) fn mime_for_rel_path(rel_path: &str, legacy_hint: &str) -> &'static s
     }
 }
 
+pub(crate) const MAX_PHOTO_BYTES: usize = 10 * 1024 * 1024; // 10 MB
+pub(crate) const MAX_THUMB_BYTES: usize = 2 * 1024 * 1024; // 2 MB
+
+/// Verifies binary magic headers (JPEG, PNG, or WebP) and enforces size caps so
+/// non-image or oversized payloads can never be written to disk or served as data URLs.
+pub(crate) fn detect_and_validate_image_bytes(
+    bytes: &[u8],
+    max_bytes: usize,
+) -> AppResult<(&'static str, &'static str)> {
+    if bytes.len() < 12 {
+        return Err(AppError::Validation(
+            "Image payload is empty or too small".to_string(),
+        ));
+    }
+    if bytes.len() > max_bytes {
+        return Err(AppError::Validation(format!(
+            "Image exceeds maximum allowed size ({} MB)",
+            max_bytes / (1024 * 1024)
+        )));
+    }
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return Ok(("jpg", "image/jpeg"));
+    }
+    if bytes.starts_with(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) {
+        return Ok(("png", "image/png"));
+    }
+    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return Ok(("webp", "image/webp"));
+    }
+    Err(AppError::Validation(
+        "Unsupported image format — only valid JPEG, PNG, and WebP files are allowed".to_string(),
+    ))
+}
+
 #[tauri::command]
 pub fn photo_save_base64(
     app: AppHandle,
@@ -362,17 +397,17 @@ pub fn photo_save_base64(
 
     let bytes = decode_base64(&payload.data_base64)
         .ok_or_else(|| AppError::Validation("Invalid base64 image payload".to_string()))?;
+    let (ext, verified_mime) = detect_and_validate_image_bytes(&bytes, MAX_PHOTO_BYTES)?;
 
     let thumb_bytes = match payload.thumb_base64.as_deref() {
-        Some(tb) if !tb.trim().is_empty() => decode_base64(tb)
-            .ok_or_else(|| AppError::Validation("Invalid thumbnail base64 payload".to_string()))?,
+        Some(tb) if !tb.trim().is_empty() => {
+            let decoded = decode_base64(tb).ok_or_else(|| {
+                AppError::Validation("Invalid thumbnail base64 payload".to_string())
+            })?;
+            detect_and_validate_image_bytes(&decoded, MAX_THUMB_BYTES)?;
+            decoded
+        }
         _ => bytes.clone(),
-    };
-
-    let ext = match payload.mime_type.as_str() {
-        "image/png" => "png",
-        "image/webp" => "webp",
-        _ => "jpg",
     };
 
     let id = Uuid::now_v7().to_string();
@@ -416,7 +451,7 @@ pub fn photo_save_base64(
         recorded_at,
         pose: payload.pose,
         notes: payload.notes,
-        thumb_data_url: format!("data:{};base64,{}", payload.mime_type, thumb_b64),
+        thumb_data_url: format!("data:{verified_mime};base64,{thumb_b64}"),
     })
 }
 
@@ -706,5 +741,31 @@ mod tests {
             sha256_hex(b"abc"),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
+    }
+
+    #[test]
+    fn validates_image_magic_headers_and_rejects_non_images() {
+        let jpeg = [0xFF, 0xD8, 0xFF, 0xE0, 0, 16, b'J', b'F', b'I', b'F', 0, 1];
+        assert_eq!(
+            detect_and_validate_image_bytes(&jpeg, MAX_PHOTO_BYTES).unwrap(),
+            ("jpg", "image/jpeg")
+        );
+
+        let png = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13];
+        assert_eq!(
+            detect_and_validate_image_bytes(&png, MAX_PHOTO_BYTES).unwrap(),
+            ("png", "image/png")
+        );
+
+        let webp = b"RIFF\x24\x00\x00\x00WEBPVP8 ";
+        assert_eq!(
+            detect_and_validate_image_bytes(webp, MAX_PHOTO_BYTES).unwrap(),
+            ("webp", "image/webp")
+        );
+
+        let svg = b"<svg xmlns='http://www.w3.org/2000/svg'><script>alert(1)</script></svg>";
+        assert!(detect_and_validate_image_bytes(svg, MAX_PHOTO_BYTES).is_err());
+
+        assert!(detect_and_validate_image_bytes(&jpeg, 8).is_err());
     }
 }
