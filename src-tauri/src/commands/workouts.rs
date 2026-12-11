@@ -969,6 +969,25 @@ pub fn workout_move_exercise(
 }
 
 #[tauri::command]
+pub fn workout_reorder_exercises(
+    db: State<'_, Database>,
+    workout_id: String,
+    ordered_exercise_ids: Vec<String>,
+) -> AppResult<WorkoutDetailDto> {
+    db.with_conn(|conn| {
+        let tx = conn.transaction()?;
+        for (idx, we_id) in ordered_exercise_ids.iter().enumerate() {
+            tx.execute(
+                "UPDATE workout_exercises SET sort_order = ?1 WHERE id = ?2 AND workout_id = ?3",
+                params![idx as i64, we_id, workout_id],
+            )?;
+        }
+        tx.commit()?;
+        load_workout_detail(conn, &workout_id)
+    })
+}
+
+#[tauri::command]
 pub fn workout_toggle_superset(
     db: State<'_, Database>,
     workout_id: String,

@@ -10,6 +10,7 @@ import {
   Edit3,
   Folder,
   FolderPlus,
+  GripVertical,
   Link2,
   Play,
   Plus,
@@ -895,6 +896,8 @@ function RoutineEditor({
     })) ?? [],
   );
   const [showPicker, setShowPicker] = useState(false);
+  const [dragIdx, setDragIdx] = useState<number | null>(null);
+  const [dragOverIdx, setDragOverIdx] = useState<number | null>(null);
 
   const saveMut = useMutation({
     mutationFn: (payload: SaveRoutinePayload) => ipc.saveRoutine(payload),
@@ -1058,7 +1061,40 @@ function RoutineEditor({
         {exercises.map((ex, exIdx) => (
           <div
             key={`${ex.exerciseId}-${exIdx}`}
-            className={`rounded-xl border bg-white p-4 dark:bg-[#131822] ${
+            draggable
+            onDragStart={(e) => {
+              setDragIdx(exIdx);
+              e.dataTransfer.effectAllowed = "move";
+            }}
+            onDragOver={(e) => {
+              if (dragIdx === null || dragIdx === exIdx) return;
+              e.preventDefault();
+              e.dataTransfer.dropEffect = "move";
+              if (dragOverIdx !== exIdx) setDragOverIdx(exIdx);
+            }}
+            onDragLeave={() => {
+              if (dragOverIdx === exIdx) setDragOverIdx(null);
+            }}
+            onDrop={(e) => {
+              e.preventDefault();
+              if (dragIdx !== null && dragIdx !== exIdx) {
+                setExercises((prev) => {
+                  const next = [...prev];
+                  const [moved] = next.splice(dragIdx, 1);
+                  next.splice(exIdx, 0, moved);
+                  return next;
+                });
+              }
+              setDragIdx(null);
+              setDragOverIdx(null);
+            }}
+            onDragEnd={() => {
+              setDragIdx(null);
+              setDragOverIdx(null);
+            }}
+            className={`rounded-xl border bg-white p-4 transition dark:bg-[#131822] ${
+              dragIdx === exIdx ? "opacity-55" : ""
+            } ${dragOverIdx === exIdx ? "ring-2 ring-blue-500" : ""} ${
               ex.supersetId
                 ? "border-l-4 border-slate-200 border-l-violet-500 dark:border-slate-800 dark:border-l-violet-500"
                 : "border-slate-200 dark:border-slate-800/80"
@@ -1066,6 +1102,12 @@ function RoutineEditor({
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
+                <span
+                  title="Drag to reorder exercise"
+                  className="cursor-grab text-slate-400 hover:text-slate-600 active:cursor-grabbing dark:text-slate-600 dark:hover:text-slate-300"
+                >
+                  <GripVertical className="h-4 w-4" />
+                </span>
                 <span className="font-semibold text-blue-600 dark:text-blue-400">
                   {ex.exerciseName}
                 </span>

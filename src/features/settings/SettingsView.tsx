@@ -12,11 +12,13 @@ import {
   Sun,
   Timer,
   Upload,
+  Volume2,
 } from "lucide-react";
-import { AppSettings, BootstrapInfo, ipc } from "../../lib/ipc";
+import { AppSettings, BootstrapInfo, ipc, TimerSoundPreset } from "../../lib/ipc";
 import { downloadOrShareTextFile, extractErrorMessage } from "../../lib/units";
 import { useSettingsStore } from "../../stores/useSettingsStore";
 import { useSyncStore } from "../../stores/useSyncStore";
+import { playTimerChime } from "../../stores/useTimerStore";
 import { ConfirmDialog } from "../../components/ui/ConfirmDialog";
 import { CloudSyncCard } from "./CloudSyncCard";
 
@@ -523,7 +525,7 @@ export function SettingsView({ bootstrap }: { bootstrap?: BootstrapInfo }) {
 
           <ToggleRow
             label="Timer chime sound"
-            description="Play a gentle audio chime when rest time finishes"
+            description="Play an audio chime & mobile vibration when rest time finishes"
             checked={settings.logger.timerSoundEnabled}
             onChange={(checked) =>
               void saveAndSync({
@@ -532,6 +534,48 @@ export function SettingsView({ bootstrap }: { bootstrap?: BootstrapInfo }) {
               })
             }
           />
+
+          {settings.logger.timerSoundEnabled && (
+            <div className="flex flex-wrap items-center justify-between gap-2 pl-2">
+              <div>
+                <p className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Rest Timer Alert Tone
+                </p>
+                <p className="text-[11px] text-slate-500">
+                  Choose a synthesized sound preset and test it live
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <select
+                  value={settings.logger.timerSoundPreset ?? "beep"}
+                  onChange={(e) => {
+                    const preset = e.target.value as TimerSoundPreset;
+                    playTimerChime(preset);
+                    void saveAndSync({
+                      ...settings,
+                      logger: { ...settings.logger, timerSoundPreset: preset },
+                    });
+                  }}
+                  className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-900 dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
+                >
+                  <option value="beep">Digital Beep</option>
+                  <option value="bell">Boxing Bell</option>
+                  <option value="chime">Soft Chime</option>
+                  <option value="pulse">Triple Pulse</option>
+                </select>
+                <button
+                  type="button"
+                  onClick={() =>
+                    playTimerChime(settings.logger.timerSoundPreset ?? "beep")
+                  }
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:border-blue-500/60 hover:text-blue-500 dark:border-slate-700 dark:text-slate-300"
+                >
+                  <Volume2 className="h-3.5 w-3.5" />
+                  Test
+                </button>
+              </div>
+            </div>
+          )}
 
           <ToggleRow
             label="Desktop notification when rest ends"

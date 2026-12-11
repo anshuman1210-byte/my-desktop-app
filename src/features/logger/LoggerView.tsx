@@ -13,6 +13,7 @@ import {
   Clock,
   CopyCheck,
   Flame,
+  GripVertical,
   History,
   Info,
   Link2,
@@ -150,6 +151,8 @@ export function LoggerView() {
   const [collapsedExerciseIds, setCollapsedExerciseIds] = useState<Record<string, boolean>>(
     {},
   );
+  const [draggingExId, setDraggingExId] = useState<string | null>(null);
+  const [dragOverExId, setDragOverExId] = useState<string | null>(null);
   const [showFinishModal, setShowFinishModal] = useState(false);
   const [showDiscardConfirm, setShowDiscardConfirm] = useState(false);
   const [deletingHistoryWorkout, setDeletingHistoryWorkout] = useState<{
@@ -306,6 +309,17 @@ export function LoggerView() {
       workoutExerciseId: string;
       direction: "up" | "down";
     }) => ipc.moveExerciseInWorkout(workoutId, workoutExerciseId, direction),
+    onSuccess: (data) => queryClient.setQueryData(["activeWorkout"], data),
+  });
+
+  const reorderExMut = useMutation({
+    mutationFn: ({
+      workoutId,
+      orderedExerciseIds,
+    }: {
+      workoutId: string;
+      orderedExerciseIds: string[];
+    }) => ipc.reorderExercisesInWorkout(workoutId, orderedExerciseIds),
     onSuccess: (data) => queryClient.setQueryData(["activeWorkout"], data),
   });
 
@@ -1105,8 +1119,43 @@ export function LoggerView() {
           return (
           <div
             key={ex.id}
-            className={`rounded-xl border bg-white p-3 sm:p-4 dark:bg-[#131822] ${
+            draggable
+            onDragStart={(e) => {
+              setDraggingExId(ex.id);
+              e.dataTransfer.effectAllowed = "move";
+              e.dataTransfer.setData("text/plain", ex.id);
+            }}
+            onDragOver={(e) => {
+              if (!draggingExId || draggingExId === ex.id) return;
+              e.preventDefault();
+              e.dataTransfer.dropEffect = "move";
+              if (dragOverExId !== ex.id) setDragOverExId(ex.id);
+            }}
+            onDragLeave={() => {
+              if (dragOverExId === ex.id) setDragOverExId(null);
+            }}
+            onDrop={(e) => {
+              e.preventDefault();
+              const sourceId = draggingExId || e.dataTransfer.getData("text/plain");
+              setDraggingExId(null);
+              setDragOverExId(null);
+              if (!sourceId || sourceId === ex.id) return;
+              const ids = active.exercises.map((item) => item.id);
+              const fromIdx = ids.indexOf(sourceId);
+              const toIdx = ids.indexOf(ex.id);
+              if (fromIdx < 0 || toIdx < 0) return;
+              ids.splice(fromIdx, 1);
+              ids.splice(toIdx, 0, sourceId);
+              reorderExMut.mutate({ workoutId: active.id, orderedExerciseIds: ids });
+            }}
+            onDragEnd={() => {
+              setDraggingExId(null);
+              setDragOverExId(null);
+            }}
+            className={`rounded-xl border bg-white p-3 transition sm:p-4 dark:bg-[#131822] ${
               continuesSuperset ? "-mt-2" : ""
+            } ${draggingExId === ex.id ? "opacity-55" : ""} ${
+              dragOverExId === ex.id ? "ring-2 ring-blue-500" : ""
             } ${
               ssInfo
                 ? `border-slate-200 dark:border-slate-800 ${ssInfo.rail}`
@@ -1117,6 +1166,12 @@ export function LoggerView() {
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2.5">
+                <span
+                  title="Drag to reorder exercise"
+                  className="hidden cursor-grab text-slate-400 hover:text-slate-600 active:cursor-grabbing sm:inline-flex dark:text-slate-600 dark:hover:text-slate-300"
+                >
+                  <GripVertical className="h-4 w-4" />
+                </span>
                 <ExerciseThumb
                   exerciseId={ex.exerciseId}
                   exerciseName={ex.exerciseName}

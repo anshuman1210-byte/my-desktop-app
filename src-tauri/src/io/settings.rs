@@ -27,6 +27,10 @@ fn default_previous_set_mode() -> String {
     "overall".to_string()
 }
 
+fn default_timer_sound_preset() -> String {
+    "beep".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LoggerSettings {
@@ -38,6 +42,8 @@ pub struct LoggerSettings {
     pub keep_screen_awake: bool,
     #[serde(default = "default_previous_set_mode")]
     pub previous_set_mode: String, // "overall" | "routine"
+    #[serde(default = "default_timer_sound_preset")]
+    pub timer_sound_preset: String, // "beep" | "bell" | "chime" | "pulse"
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -98,6 +104,7 @@ impl Default for AppSettings {
                 show_rpe_column: true,
                 keep_screen_awake: false,
                 previous_set_mode: default_previous_set_mode(),
+                timer_sound_preset: default_timer_sound_preset(),
             },
             plate_calculator: PlateCalculatorSettings {
                 bar_weight_kg: 20.0,

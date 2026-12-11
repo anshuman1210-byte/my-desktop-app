@@ -90,6 +90,9 @@ export default function App() {
   const timerSoundEnabled = useSettingsStore(
     (s) => s.settings?.logger.timerSoundEnabled ?? true,
   );
+  const timerSoundPreset = useSettingsStore(
+    (s) => s.settings?.logger.timerSoundPreset ?? "beep",
+  );
   const timerDesktopNotification = useSettingsStore(
     (s) => s.settings?.logger.timerDesktopNotification ?? true,
   );
@@ -179,11 +182,11 @@ export default function App() {
   useEffect(() => {
     if (!timer.isRunning) return;
     const id = window.setInterval(
-      () => timer.tick(timerSoundEnabled, timerDesktopNotification),
+      () => timer.tick(timerSoundEnabled, timerDesktopNotification, timerSoundPreset),
       500,
     );
     return () => window.clearInterval(id);
-  }, [timer.isRunning, timer.tick, timerSoundEnabled, timerDesktopNotification]);
+  }, [timer.isRunning, timer.tick, timerSoundEnabled, timerDesktopNotification, timerSoundPreset]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {

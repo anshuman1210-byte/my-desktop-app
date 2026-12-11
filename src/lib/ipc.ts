@@ -12,6 +12,8 @@ export interface AnalyticsSettings {
   weekStartsOn: "monday" | "sunday";
 }
 
+export type TimerSoundPreset = "beep" | "bell" | "chime" | "pulse";
+
 export interface LoggerSettings {
   defaultRestSeconds: number;
   autoStartRestTimer: boolean;
@@ -20,6 +22,7 @@ export interface LoggerSettings {
   showRpeColumn: boolean;
   keepScreenAwake: boolean;
   previousSetMode?: "overall" | "routine";
+  timerSoundPreset?: TimerSoundPreset;
 }
 
 export interface PlateCalculatorSettings {
@@ -431,6 +434,14 @@ export const ipc = {
       workoutId,
       workoutExerciseId,
       direction,
+    }),
+  reorderExercisesInWorkout: (
+    workoutId: string,
+    orderedExerciseIds: string[],
+  ) =>
+    invoke<WorkoutDetail>("workout_reorder_exercises", {
+      workoutId,
+      orderedExerciseIds,
     }),
   toggleSupersetInWorkout: (workoutId: string, workoutExerciseId: string) =>
     invoke<WorkoutDetail>("workout_toggle_superset", {
