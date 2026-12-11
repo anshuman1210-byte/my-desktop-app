@@ -140,6 +140,8 @@ pub struct LocalSyncSnapshotDto {
 #[serde(rename_all = "camelCase")]
 pub struct ApplyRemoteSyncPayload {
     pub remote_profile: Option<SyncProfilePayload>,
+    #[serde(default)]
+    pub all_remote_profiles: Vec<SyncProfilePayload>,
     pub remote_entities: Vec<SyncEntityRecord>,
     pub new_server_cursor: Option<String>,
 }
@@ -1460,6 +1462,27 @@ pub fn sync_apply_remote(
     }
 
     let mut profile_updated = false;
+    if !payload.all_remote_profiles.is_empty() {
+        let converted: Vec<UserProfile> = payload
+            .all_remote_profiles
+            .into_iter()
+            .map(|rp| UserProfile {
+                id: rp.profile_id,
+                name: rp.name,
+                avatar_color: rp.avatar_color,
+                bio: rp.bio,
+                training_goal: rp.training_goal,
+                experience_level: rp.experience_level,
+                weekly_target_workouts: rp.weekly_target_workouts,
+                created_at: rp.updated_at.clone(),
+                updated_at: rp.updated_at,
+            })
+            .collect();
+        if profiles.upsert_remote_profiles(converted)? > 0 {
+            profile_updated = true;
+        }
+    }
+
     if let Some(remote_prof) = payload.remote_profile {
         let local_prof = profiles.active_profile()?;
         let settings_ts = db.with_conn(|conn| get_sync_state(conn, "settings_updated_at"))?;

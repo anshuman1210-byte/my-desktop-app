@@ -82,6 +82,7 @@ export function ProfileView() {
     hydrateSettings(settings);
     queryClient.clear();
     queryClient.invalidateQueries();
+    void useSyncStore.getState().syncInBackground(queryClient);
   };
 
   const updateMut = useMutation({

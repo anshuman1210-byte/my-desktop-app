@@ -10,6 +10,7 @@ import {
   UpdateExercisePayload,
 } from "../../lib/ipc";
 import { extractErrorMessage, formatEquipment, formatExerciseType } from "../../lib/units";
+import { useSyncStore } from "../../stores/useSyncStore";
 import { ConfirmDialog } from "../../components/ui/ConfirmDialog";
 import {
   ExerciseFormModal,
@@ -55,6 +56,7 @@ export function ExercisesView() {
       setDeletingExercise(null);
       queryClient.invalidateQueries({ queryKey: ["exercises"] });
       queryClient.invalidateQueries({ queryKey: ["bootstrap"] });
+      useSyncStore.getState().scheduleSync(queryClient);
     },
   });
 
@@ -295,6 +297,7 @@ export function ExercisesView() {
             queryClient.invalidateQueries({ queryKey: ["bootstrap"] });
             setShowCreateModal(false);
             setEditingExercise(null);
+            useSyncStore.getState().scheduleSync(queryClient);
           }}
         />
       )}

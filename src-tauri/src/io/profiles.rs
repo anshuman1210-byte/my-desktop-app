@@ -233,6 +233,79 @@ impl ProfilesStore {
         Ok(result)
     }
 
+    /// Merges remote profiles discovered in Supabase into the local profile registry
+    /// so profiles created on another device (macOS / iOS) appear automatically.
+    pub fn upsert_remote_profiles(&self, remote_profiles: Vec<UserProfile>) -> AppResult<usize> {
+        if remote_profiles.is_empty() {
+            return Ok(0);
+        }
+
+        let mut guard = self
+            .registry
+            .lock()
+            .map_err(|_| AppError::Internal("Profiles mutex poisoned".to_string()))?;
+
+        let active_id = guard.active_profile_id.clone();
+        let mut changed = 0usize;
+
+        for rp in remote_profiles {
+            if rp.id.trim().is_empty() || rp.name.trim().is_empty() {
+                continue;
+            }
+            if let Some(existing) = guard.profiles.iter_mut().find(|p| p.id == rp.id) {
+                // Active profile is merged with settings separately in sync_apply_remote
+                if existing.id == active_id {
+                    continue;
+                }
+                let local_ts = if existing.updated_at.is_empty() {
+                    existing.created_at.as_str()
+                } else {
+                    existing.updated_at.as_str()
+                };
+                if rp.updated_at.as_str() > local_ts {
+                    existing.name = rp.name;
+                    existing.avatar_color = rp.avatar_color;
+                    existing.bio = rp.bio;
+                    existing.training_goal = rp.training_goal;
+                    existing.experience_level = rp.experience_level;
+                    existing.weekly_target_workouts = rp.weekly_target_workouts.clamp(1, 14);
+                    existing.updated_at = rp.updated_at;
+                    changed += 1;
+                }
+            } else {
+                guard.profiles.push(UserProfile {
+                    id: rp.id,
+                    name: rp.name,
+                    avatar_color: if rp.avatar_color.trim().is_empty() {
+                        "#2563EB".to_string()
+                    } else {
+                        rp.avatar_color
+                    },
+                    bio: rp.bio,
+                    training_goal: rp.training_goal,
+                    experience_level: rp.experience_level,
+                    weekly_target_workouts: rp.weekly_target_workouts.clamp(1, 14),
+                    created_at: if rp.created_at.trim().is_empty() {
+                        Utc::now().to_rfc3339()
+                    } else {
+                        rp.created_at
+                    },
+                    updated_at: if rp.updated_at.trim().is_empty() {
+                        Utc::now().to_rfc3339()
+                    } else {
+                        rp.updated_at
+                    },
+                });
+                changed += 1;
+            }
+        }
+
+        if changed > 0 {
+            Self::write_atomic(&self.registry_path, &guard)?;
+        }
+        Ok(changed)
+    }
+
     pub fn set_active(&self, profile_id: &str) -> AppResult<PathBuf> {
         let mut guard = self
             .registry

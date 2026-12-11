@@ -33,6 +33,7 @@ import {
   parseWeightToKg,
 } from "../../lib/units";
 import { useSettingsStore } from "../../stores/useSettingsStore";
+import { useSyncStore } from "../../stores/useSyncStore";
 import { ExercisePickerModal } from "../../components/ui/ExercisePickerModal";
 import { ConfirmDialog } from "../../components/ui/ConfirmDialog";
 
@@ -77,6 +78,7 @@ export function RoutinesView({
       queryClient.invalidateQueries({ queryKey: ["routines"] });
       setNewFolderName("");
       setShowFolderInput(false);
+      useSyncStore.getState().scheduleSync(queryClient);
     },
   });
 
@@ -86,6 +88,7 @@ export function RoutinesView({
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["routines"] });
       setRenamingFolder(null);
+      useSyncStore.getState().scheduleSync(queryClient);
     },
   });
 
@@ -94,6 +97,7 @@ export function RoutinesView({
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["routines"] });
       queryClient.invalidateQueries({ queryKey: ["bootstrap"] });
+      useSyncStore.getState().scheduleSync(queryClient);
     },
   });
 
@@ -103,6 +107,7 @@ export function RoutinesView({
       queryClient.invalidateQueries({ queryKey: ["routines"] });
       setSelectedFolder("all");
       setConfirmDelete(null);
+      useSyncStore.getState().scheduleSync(queryClient);
     },
   });
 
@@ -112,6 +117,7 @@ export function RoutinesView({
       queryClient.invalidateQueries({ queryKey: ["routines"] });
       queryClient.invalidateQueries({ queryKey: ["bootstrap"] });
       setConfirmDelete(null);
+      useSyncStore.getState().scheduleSync(queryClient);
     },
   });
 
@@ -131,6 +137,7 @@ export function RoutinesView({
           queryClient.invalidateQueries({ queryKey: ["routines"] });
           queryClient.invalidateQueries({ queryKey: ["bootstrap"] });
           setEditingRoutine(null);
+          useSyncStore.getState().scheduleSync(queryClient);
         }}
       />
     );

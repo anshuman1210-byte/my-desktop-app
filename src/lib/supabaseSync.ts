@@ -370,11 +370,11 @@ export async function runProfileSync(): Promise<SyncRunSummary> {
   const snapshot = await ipc.getSyncSnapshot();
   const profileId = snapshot.profile.profileId;
 
-  // 2. Pull remote profile row
+  // 2. Pull ALL remote profiles for this user (enables multi-profile sync across devices)
   const profRes = await fetch(
     `${baseUrl}/rest/v1/ironlog_profiles?user_id=eq.${encodeURIComponent(
       userId,
-    )}&profile_id=eq.${encodeURIComponent(profileId)}&select=*`,
+    )}&select=*`,
     { headers },
   );
   if (!profRes.ok) {
@@ -387,21 +387,19 @@ export async function runProfileSync(): Promise<SyncRunSummary> {
     );
   }
   const remoteProfileRows = (await profRes.json()) as RemoteProfileRow[];
-  const remoteProfileRow = remoteProfileRows[0] ?? null;
-
-  const remoteProfile: SyncProfilePayload | null = remoteProfileRow
-    ? {
-        profileId: remoteProfileRow.profile_id,
-        name: remoteProfileRow.name,
-        avatarColor: remoteProfileRow.avatar_color,
-        bio: remoteProfileRow.bio,
-        trainingGoal: remoteProfileRow.training_goal,
-        experienceLevel: remoteProfileRow.experience_level,
-        weeklyTargetWorkouts: remoteProfileRow.weekly_target_workouts,
-        settings: remoteProfileRow.settings,
-        updatedAt: remoteProfileRow.updated_at,
-      }
-    : null;
+  const allRemoteProfiles: SyncProfilePayload[] = remoteProfileRows.map((row) => ({
+    profileId: row.profile_id,
+    name: row.name,
+    avatarColor: row.avatar_color,
+    bio: row.bio,
+    trainingGoal: row.training_goal,
+    experienceLevel: row.experience_level,
+    weeklyTargetWorkouts: row.weekly_target_workouts,
+    settings: row.settings,
+    updatedAt: row.updated_at,
+  }));
+  const remoteProfile =
+    allRemoteProfiles.find((p) => p.profileId === profileId) ?? null;
 
   // 3. Pull remote entities incrementally since lastServerCursor
   const pulledRows: RemoteEntityRow[] = [];
@@ -454,9 +452,10 @@ export async function runProfileSync(): Promise<SyncRunSummary> {
     };
   });
 
-  // 4. Apply remote changes locally into SQLite (LWW + tombstones + PR recalc)
+  // 4. Apply remote changes locally into SQLite (LWW + tombstones + PR recalc + multi-profile registry)
   const applyRes = await ipc.applyRemoteSync({
     remoteProfile,
+    allRemoteProfiles,
     remoteEntities,
     newServerCursor: cursor,
   });
@@ -520,13 +519,55 @@ export async function runProfileSync(): Promise<SyncRunSummary> {
     pushedEntities += batch.length;
   }
 
-  // Push profile metadata + settings if local is newer than remote (or remote doesn't exist)
-  const shouldPushProfile =
+  // Push active profile + any other locally-created profiles not yet registered in Supabase
+  const localRegistry = await ipc.listProfiles();
+  const remoteById = new Map(allRemoteProfiles.map((p) => [p.profileId, p]));
+  const profilesToPush: Record<string, unknown>[] = [];
+
+  const shouldPushActiveProfile =
     !remoteProfile ||
     new Date(postMerge.profile.updatedAt).getTime() >
       new Date(remoteProfile.updatedAt).getTime();
 
-  if (shouldPushProfile) {
+  if (shouldPushActiveProfile) {
+    profilesToPush.push({
+      user_id: userId,
+      profile_id: postMerge.profile.profileId,
+      name: postMerge.profile.name,
+      avatar_color: postMerge.profile.avatarColor,
+      bio: postMerge.profile.bio,
+      training_goal: postMerge.profile.trainingGoal,
+      experience_level: postMerge.profile.experienceLevel,
+      weekly_target_workouts: postMerge.profile.weeklyTargetWorkouts,
+      settings: postMerge.profile.settings,
+      updated_at: postMerge.profile.updatedAt,
+    });
+  }
+
+  for (const lp of localRegistry.profiles) {
+    if (lp.id === postMerge.profile.profileId) continue;
+    const lpUpdated = lp.updatedAt || lp.createdAt;
+    const existingRemote = remoteById.get(lp.id);
+    if (
+      !existingRemote ||
+      new Date(lpUpdated).getTime() > new Date(existingRemote.updatedAt).getTime()
+    ) {
+      profilesToPush.push({
+        user_id: userId,
+        profile_id: lp.id,
+        name: lp.name,
+        avatar_color: lp.avatarColor,
+        bio: lp.bio,
+        training_goal: lp.trainingGoal,
+        experience_level: lp.experienceLevel,
+        weekly_target_workouts: lp.weeklyTargetWorkouts,
+        settings: existingRemote?.settings ?? postMerge.profile.settings,
+        updated_at: lpUpdated,
+      });
+    }
+  }
+
+  if (profilesToPush.length > 0) {
     const profPushRes = await fetch(
       `${baseUrl}/rest/v1/ironlog_profiles?on_conflict=user_id,profile_id`,
       {
@@ -535,18 +576,7 @@ export async function runProfileSync(): Promise<SyncRunSummary> {
           ...headers,
           Prefer: "resolution=merge-duplicates,return=minimal",
         },
-        body: JSON.stringify({
-          user_id: userId,
-          profile_id: postMerge.profile.profileId,
-          name: postMerge.profile.name,
-          avatar_color: postMerge.profile.avatarColor,
-          bio: postMerge.profile.bio,
-          training_goal: postMerge.profile.trainingGoal,
-          experience_level: postMerge.profile.experienceLevel,
-          weekly_target_workouts: postMerge.profile.weeklyTargetWorkouts,
-          settings: postMerge.profile.settings,
-          updated_at: postMerge.profile.updatedAt,
-        }),
+        body: JSON.stringify(profilesToPush),
       },
     );
     if (!profPushRes.ok) {

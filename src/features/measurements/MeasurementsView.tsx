@@ -13,6 +13,7 @@ import { Camera, Columns2, Plus, Ruler, Trash2 } from "lucide-react";
 import { ipc, MeasurementMetric, ProgressPhoto } from "../../lib/ipc";
 import { cmToIn, inToCm, kgToLb, lbToKg, todayLocalIsoDate } from "../../lib/units";
 import { useSettingsStore } from "../../stores/useSettingsStore";
+import { useSyncStore } from "../../stores/useSyncStore";
 import { ConfirmDialog } from "../../components/ui/ConfirmDialog";
 
 const RANGES: { label: string; days: number | null }[] = [
@@ -139,6 +140,7 @@ function MetricsPanel() {
       setInputNotes("");
       queryClient.invalidateQueries({ queryKey: ["measurementMetrics"] });
       queryClient.invalidateQueries({ queryKey: ["measurementSeries"] });
+      useSyncStore.getState().scheduleSync(queryClient);
     },
   });
 
@@ -147,6 +149,7 @@ function MetricsPanel() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["measurementMetrics"] });
       queryClient.invalidateQueries({ queryKey: ["measurementSeries"] });
+      useSyncStore.getState().scheduleSync(queryClient);
     },
   });
 
@@ -162,6 +165,7 @@ function MetricsPanel() {
       setSelectedMetricId(created.id);
       setNewMetricName("");
       setShowNewMetric(false);
+      useSyncStore.getState().scheduleSync(queryClient);
     },
   });
 
@@ -174,6 +178,7 @@ function MetricsPanel() {
       }
       queryClient.invalidateQueries({ queryKey: ["measurementMetrics"] });
       queryClient.invalidateQueries({ queryKey: ["measurementSeries"] });
+      useSyncStore.getState().scheduleSync(queryClient);
     },
   });
 
@@ -548,6 +553,7 @@ function PhotosPanel() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["progressPhotos"] });
+      useSyncStore.getState().scheduleSync(queryClient);
     },
   });
 
@@ -560,6 +566,7 @@ function PhotosPanel() {
       ]);
       setDeletingPhoto(null);
       queryClient.invalidateQueries({ queryKey: ["progressPhotos"] });
+      useSyncStore.getState().scheduleSync(queryClient);
     },
   });
 

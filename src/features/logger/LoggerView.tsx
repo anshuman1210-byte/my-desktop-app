@@ -159,6 +159,7 @@ export function LoggerView() {
       queryClient.invalidateQueries({ queryKey: ["bootstrap"] });
       setToastMessage(`Saved "${savedName}" to your Routines!`);
       window.setTimeout(() => setToastMessage(null), 3000);
+      useSyncStore.getState().scheduleSync(queryClient);
     },
   });
 
@@ -291,6 +292,7 @@ export function LoggerView() {
     onSuccess: () => {
       setDeletingHistoryWorkout(null);
       invalidateAll();
+      useSyncStore.getState().scheduleSync(queryClient);
     },
   });
 

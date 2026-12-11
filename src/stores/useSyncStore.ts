@@ -15,6 +15,7 @@ export type SyncStatus = "idle" | "syncing" | "synced" | "error";
 interface SyncStoreState {
   config: CloudSyncConfig | null;
   status: SyncStatus;
+  hasPendingChanges: boolean;
   lastSyncedAt: string | null;
   lastSummary: SyncRunSummary | null;
   lastError: string | null;
@@ -38,9 +39,11 @@ interface SyncStoreState {
   signOut: () => Promise<void>;
   syncNow: (queryClient: QueryClient, opts?: { silent?: boolean }) => Promise<void>;
   syncInBackground: (queryClient: QueryClient, minIntervalMs?: number) => Promise<void>;
+  scheduleSync: (queryClient: QueryClient, delayMs?: number) => void;
 }
 
 let inFlightSync: Promise<void> | null = null;
+let debounceTimer: number | null = null;
 
 function invalidateSyncedQueries(queryClient: QueryClient) {
   queryClient.invalidateQueries({ queryKey: ["bootstrap"] });
@@ -62,6 +65,7 @@ function invalidateSyncedQueries(queryClient: QueryClient) {
 export const useSyncStore = create<SyncStoreState>((set, get) => ({
   config: null,
   status: "idle",
+  hasPendingChanges: false,
   lastSyncedAt: null,
   lastSummary: null,
   lastError: null,
@@ -141,6 +145,7 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
         set({
           config: refreshedConfig,
           status: "synced",
+          hasPendingChanges: false,
           lastSyncedAt: summary.syncedAt,
           lastSummary: summary,
           lastError: null,
@@ -181,5 +186,26 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
       return;
     }
     await get().syncNow(queryClient, { silent: true });
+  },
+
+  scheduleSync: (queryClient, delayMs = 3000) => {
+    const cfg = get().config;
+    if (!cfg || !cfg.accessToken || !cfg.userId || !cfg.supabaseUrl) {
+      return;
+    }
+    set({ hasPendingChanges: true });
+    if (!cfg.autoSync) {
+      return;
+    }
+    if (debounceTimer !== null) {
+      window.clearTimeout(debounceTimer);
+    }
+    debounceTimer = window.setTimeout(() => {
+      debounceTimer = null;
+      if (typeof navigator !== "undefined" && navigator.onLine === false) {
+        return;
+      }
+      void get().syncInBackground(queryClient);
+    }, delayMs);
   },
 }));

@@ -4,6 +4,7 @@ import { Calendar, Clock, Plus, Save, Trash2, X } from "lucide-react";
 import { Exercise, ipc, WorkoutDetail } from "../../lib/ipc";
 import { formatDuration, formatVolume } from "../../lib/units";
 import { useSettingsStore } from "../../stores/useSettingsStore";
+import { useSyncStore } from "../../stores/useSyncStore";
 import { SetRowEditor } from "../../features/logger/LoggerView";
 import { ExercisePickerModal } from "./ExercisePickerModal";
 
@@ -57,6 +58,7 @@ export function WorkoutHistoryModal({
     queryClient.invalidateQueries({ queryKey: ["analyticsPrLedger"] });
     queryClient.invalidateQueries({ queryKey: ["profileStats"] });
     queryClient.invalidateQueries({ queryKey: ["bootstrap"] });
+    useSyncStore.getState().scheduleSync(queryClient);
   };
 
   const saveMetaMut = useMutation({

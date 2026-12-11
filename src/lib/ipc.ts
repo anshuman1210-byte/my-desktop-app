@@ -647,6 +647,7 @@ export interface LocalSyncSnapshot {
 
 export interface ApplyRemoteSyncPayload {
   remoteProfile: SyncProfilePayload | null;
+  allRemoteProfiles?: SyncProfilePayload[];
   remoteEntities: SyncEntityRecord[];
   newServerCursor: string | null;
 }

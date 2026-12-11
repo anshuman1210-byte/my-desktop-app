@@ -16,6 +16,7 @@ import {
 import { AppSettings, BootstrapInfo, ipc } from "../../lib/ipc";
 import { downloadOrShareTextFile, extractErrorMessage } from "../../lib/units";
 import { useSettingsStore } from "../../stores/useSettingsStore";
+import { useSyncStore } from "../../stores/useSyncStore";
 import { ConfirmDialog } from "../../components/ui/ConfirmDialog";
 import { CloudSyncCard } from "./CloudSyncCard";
 
@@ -47,6 +48,7 @@ export function SettingsView({ bootstrap }: { bootstrap?: BootstrapInfo }) {
 
   const saveAndSync = async (next: AppSettings, refreshAnalytics = false) => {
     await save(next);
+    useSyncStore.getState().scheduleSync(queryClient);
     if (refreshAnalytics) {
       queryClient.invalidateQueries({ queryKey: ["analyticsOverview"] });
       queryClient.invalidateQueries({ queryKey: ["analyticsMuscles"] });

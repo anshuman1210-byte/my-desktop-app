@@ -96,6 +96,7 @@ export default function App() {
   const timer = useTimerStore();
   const syncConfig = useSyncStore((s) => s.config);
   const syncStatus = useSyncStore((s) => s.status);
+  const syncHasPending = useSyncStore((s) => s.hasPendingChanges);
   const syncLastError = useSyncStore((s) => s.lastError);
   const hydrateSync = useSyncStore((s) => s.hydrate);
   const syncNow = useSyncStore((s) => s.syncNow);
@@ -154,8 +155,15 @@ export default function App() {
         void syncInBackground(queryClient, 30_000);
       }
     };
+    const onOnline = () => {
+      void syncInBackground(queryClient);
+    };
     document.addEventListener("visibilitychange", onVisibility);
-    return () => document.removeEventListener("visibilitychange", onVisibility);
+    window.addEventListener("online", onOnline);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("online", onOnline);
+    };
   }, [syncInBackground, queryClient]);
 
   useEffect(() => {
@@ -354,9 +362,11 @@ export default function App() {
                   ? "bg-blue-500/15 text-blue-500"
                   : syncStatus === "error"
                     ? "bg-rose-500/15 text-rose-500"
-                    : isCloudSignedIn
-                      ? "bg-emerald-500/10 text-emerald-500 hover:bg-emerald-500/20"
-                      : "text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                    : syncHasPending && isCloudSignedIn
+                      ? "bg-amber-500/15 text-amber-500"
+                      : isCloudSignedIn
+                        ? "bg-emerald-500/10 text-emerald-500 hover:bg-emerald-500/20"
+                        : "text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
               }`}
             >
               {syncStatus === "syncing" ? (
@@ -370,9 +380,11 @@ export default function App() {
                 ? "Sync"
                 : syncStatus === "error"
                   ? "Retry"
-                  : isCloudSignedIn
-                    ? "Synced"
-                    : "Cloud"}
+                  : syncHasPending && isCloudSignedIn
+                    ? "Pending"
+                    : isCloudSignedIn
+                      ? "Synced"
+                      : "Cloud"}
             </button>
           </div>
           {bootstrapQuery.data && (
