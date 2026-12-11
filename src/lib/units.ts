@@ -172,3 +172,42 @@ export function calculatePlates(
     remainder: Math.round(Math.max(0, targetTotal - loaded) * 100) / 100,
   };
 }
+
+export interface WarmupPlanStep {
+  weight: number;
+  reps: number;
+  pct: number;
+}
+
+export function generateWarmupRamp(
+  workingWeight: number,
+  barWeight: number,
+  increment: number,
+  useBarBaseline: boolean,
+): WarmupPlanStep[] {
+  if (workingWeight <= 0) return [];
+  const step = increment > 0 ? increment : 2.5;
+  const roundToInc = (v: number) => Math.max(0, Math.round(v / step) * step);
+  const minWeight = useBarBaseline ? barWeight : step;
+
+  const rawSteps: { pct: number; reps: number; forceWeight?: number }[] = [
+    {
+      pct: 40,
+      reps: 10,
+      forceWeight: useBarBaseline && workingWeight > barWeight ? barWeight : undefined,
+    },
+    { pct: 55, reps: 6 },
+    { pct: 70, reps: 4 },
+    { pct: 85, reps: 2 },
+  ];
+
+  const results: WarmupPlanStep[] = [];
+  for (const s of rawSteps) {
+    const rawW = s.forceWeight ?? Math.max(minWeight, (workingWeight * s.pct) / 100);
+    const w = Math.round(roundToInc(rawW) * 100) / 100;
+    if (w >= workingWeight) continue;
+    if (results.length > 0 && results[results.length - 1].weight >= w) continue;
+    results.push({ weight: w, reps: s.reps, pct: s.pct });
+  }
+  return results;
+}

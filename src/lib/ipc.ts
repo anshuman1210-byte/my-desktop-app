@@ -396,6 +396,16 @@ export const ipc = {
     }),
   addSetToWorkout: (workoutId: string, workoutExerciseId: string) =>
     invoke<WorkoutDetail>("workout_add_set", { workoutId, workoutExerciseId }),
+  prependWarmupSets: (
+    workoutId: string,
+    workoutExerciseId: string,
+    sets: { weightKg: number; reps: number }[],
+  ) =>
+    invoke<WorkoutDetail>("workout_prepend_warmup_sets", {
+      workoutId,
+      workoutExerciseId,
+      sets,
+    }),
   deleteSetFromWorkout: (
     workoutId: string,
     workoutExerciseId: string,

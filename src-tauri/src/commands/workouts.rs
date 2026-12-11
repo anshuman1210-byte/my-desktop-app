@@ -850,6 +850,56 @@ pub fn workout_toggle_superset(
     })
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WarmupSetInput {
+    pub weight_kg: f64,
+    pub reps: i64,
+}
+
+#[tauri::command]
+pub fn workout_prepend_warmup_sets(
+    db: State<'_, Database>,
+    workout_id: String,
+    workout_exercise_id: String,
+    sets: Vec<WarmupSetInput>,
+) -> AppResult<WorkoutDetailDto> {
+    if sets.is_empty() {
+        return db.with_conn(|conn| load_workout_detail(conn, &workout_id));
+    }
+    let count = sets.len() as i64;
+    db.with_conn(|conn| {
+        let tx = conn.transaction()?;
+
+        // Shift existing set indices upward to make room at the top
+        tx.execute(
+            "UPDATE workout_sets
+             SET set_index = set_index + ?1
+             WHERE workout_exercise_id = ?2",
+            params![count, workout_exercise_id],
+        )?;
+
+        for (idx, s) in sets.iter().enumerate() {
+            let ws_id = Uuid::now_v7().to_string();
+            tx.execute(
+                "INSERT INTO workout_sets
+                 (id, workout_exercise_id, set_index, set_type, weight_kg, reps, is_completed)
+                 VALUES (?1, ?2, ?3, 'warmup', ?4, ?5, 0)",
+                params![
+                    ws_id,
+                    workout_exercise_id,
+                    idx as i64,
+                    round2(s.weight_kg.max(0.0)),
+                    s.reps.max(1)
+                ],
+            )?;
+        }
+
+        tx.commit()?;
+        load_workout_detail(conn, &workout_id)
+    })
+}
+
 #[tauri::command]
 pub fn workout_add_set(
     db: State<'_, Database>,

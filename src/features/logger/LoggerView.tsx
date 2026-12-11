@@ -8,6 +8,7 @@ import {
   Calculator,
   Check,
   Clock,
+  Flame,
   Info,
   Link2,
   Play,
@@ -39,7 +40,9 @@ import {
   formatDurationInput,
   formatVolume,
   formatWeight,
+  generateWarmupRamp,
   kgToLb,
+  lbToKg,
   parseDistanceToMeters,
   parseDurationInput,
   parseWeightToKg,
@@ -77,6 +80,13 @@ export function LoggerView() {
   const [swappingExerciseId, setSwappingExerciseId] = useState<string | null>(null);
   const [plateCalcWeight, setPlateCalcWeight] = useState<number | undefined>(undefined);
   const [showPlateCalc, setShowPlateCalc] = useState(false);
+  const [warmupTarget, setWarmupTarget] = useState<{
+    workoutExerciseId: string;
+    exerciseName: string;
+    unit: "kg" | "lb";
+    isBarbell: boolean;
+    initialWorkingWeight: number;
+  } | null>(null);
   const [openNotesIds, setOpenNotesIds] = useState<Record<string, boolean>>({});
   const [showFinishModal, setShowFinishModal] = useState(false);
   const [showDiscardConfirm, setShowDiscardConfirm] = useState(false);
@@ -235,6 +245,22 @@ export function LoggerView() {
       workoutExerciseId: string;
     }) => ipc.addSetToWorkout(workoutId, workoutExerciseId),
     onSuccess: (data) => queryClient.setQueryData(["activeWorkout"], data),
+  });
+
+  const prependWarmupMut = useMutation({
+    mutationFn: ({
+      workoutId,
+      workoutExerciseId,
+      sets,
+    }: {
+      workoutId: string;
+      workoutExerciseId: string;
+      sets: { weightKg: number; reps: number }[];
+    }) => ipc.prependWarmupSets(workoutId, workoutExerciseId, sets),
+    onSuccess: (data) => {
+      queryClient.setQueryData(["activeWorkout"], data);
+      setWarmupTarget(null);
+    },
   });
 
   const deleteSetMut = useMutation({
@@ -635,6 +661,20 @@ export function LoggerView() {
             if (candidate === null) return acc;
             return acc === null ? candidate : Math.max(acc, candidate);
           }, null);
+          const lastTopGhost = ex.sets.reduce<{ weightKg: number; reps: number } | null>(
+            (best, s) => {
+              const w = s.previous?.weightKg;
+              const r = s.previous?.reps;
+              if (w === null || w === undefined || r === null || r === undefined) return best;
+              if (!best || w > best.weightKg || (w === best.weightKg && r > best.reps)) {
+                return { weightKg: w, reps: r };
+              }
+              return best;
+            },
+            null,
+          );
+          const supportsWarmup =
+            ex.exerciseType === "weight_reps" || ex.exerciseType === "bodyweight_weighted";
 
           return (
           <div
@@ -722,6 +762,33 @@ export function LoggerView() {
                   />
                   <span>s</span>
                 </label>
+
+                {supportsWarmup && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const defaultWorking =
+                        heaviestKg !== null && heaviestKg > 0
+                          ? exUnit === "lb"
+                            ? kgToLb(heaviestKg)
+                            : Math.round(heaviestKg * 10) / 10
+                          : exUnit === "lb"
+                            ? 135
+                            : 60;
+                      setWarmupTarget({
+                        workoutExerciseId: ex.id,
+                        exerciseName: ex.exerciseName,
+                        unit: exUnit,
+                        isBarbell: isBarbellLike,
+                        initialWorkingWeight: defaultWorking,
+                      });
+                    }}
+                    title="Generate warm-up ramp sets"
+                    className="rounded p-1.5 text-slate-400 hover:bg-amber-500/10 hover:text-amber-500"
+                  >
+                    <Flame className="h-3.5 w-3.5" />
+                  </button>
+                )}
 
                 {isBarbellLike && (
                   <button
@@ -816,6 +883,31 @@ export function LoggerView() {
                 </button>
               </div>
             </div>
+
+            {/* Progressive Overload Target Bar */}
+            {(lastTopGhost || ex.bestWeightKg || ex.bestE1rmKg) && (
+              <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
+                {lastTopGhost && (
+                  <span className="rounded-md bg-slate-100 px-2 py-0.5 dark:bg-[#0B0E14]">
+                    Last Top:{" "}
+                    <strong className="text-slate-700 dark:text-slate-200">
+                      {formatWeight(lastTopGhost.weightKg, exUnit)} × {lastTopGhost.reps}
+                    </strong>
+                  </span>
+                )}
+                {ex.bestWeightKg !== null && ex.bestWeightKg > 0 && (
+                  <span className="inline-flex items-center gap-1 rounded-md bg-amber-500/10 px-2 py-0.5 text-amber-600 dark:text-amber-400">
+                    <Trophy className="h-3 w-3" />
+                    PR: <strong>{formatWeight(ex.bestWeightKg, exUnit)}</strong>
+                  </span>
+                )}
+                {ex.bestE1rmKg !== null && ex.bestE1rmKg > 0 && (
+                  <span className="rounded-md bg-blue-500/10 px-2 py-0.5 text-blue-600 dark:text-blue-400">
+                    Best e1RM: <strong>{formatWeight(ex.bestE1rmKg, exUnit)}</strong>
+                  </span>
+                )}
+              </div>
+            )}
 
             {showNotes && (
               <input
@@ -968,6 +1060,21 @@ export function LoggerView() {
         <PlateCalcModal
           initialWeight={plateCalcWeight}
           onClose={() => setShowPlateCalc(false)}
+        />
+      )}
+
+      {warmupTarget && (
+        <WarmupGeneratorModal
+          target={warmupTarget}
+          isPending={prependWarmupMut.isPending}
+          onClose={() => setWarmupTarget(null)}
+          onInsert={(sets) =>
+            prependWarmupMut.mutate({
+              workoutId: active.id,
+              workoutExerciseId: warmupTarget.workoutExerciseId,
+              sets,
+            })
+          }
         />
       )}
 
@@ -1557,6 +1664,155 @@ function FinishCelebration({
       >
         Done
       </button>
+    </div>
+  );
+}
+
+function WarmupGeneratorModal({
+  target,
+  isPending,
+  onClose,
+  onInsert,
+}: {
+  target: {
+    workoutExerciseId: string;
+    exerciseName: string;
+    unit: "kg" | "lb";
+    isBarbell: boolean;
+    initialWorkingWeight: number;
+  };
+  isPending: boolean;
+  onClose: () => void;
+  onInsert: (sets: { weightKg: number; reps: number }[]) => void;
+}) {
+  const settings = useSettingsStore((s) => s.settings);
+  const [workingStr, setWorkingStr] = useState(String(target.initialWorkingWeight));
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  const barWeight =
+    target.unit === "lb"
+      ? (settings?.plateCalculator.barWeightLb ?? 45)
+      : (settings?.plateCalculator.barWeightKg ?? 20);
+  const plates =
+    target.unit === "lb"
+      ? (settings?.plateCalculator.availablePlatesLb ?? [45, 35, 25, 10, 5, 2.5])
+      : (settings?.plateCalculator.availablePlatesKg ?? [25, 20, 15, 10, 5, 2.5, 1.25]);
+  const smallestPlate = plates.length > 0 ? Math.min(...plates) : target.unit === "lb" ? 2.5 : 1.25;
+  const increment = target.isBarbell ? smallestPlate * 2 : target.unit === "lb" ? 5 : 2.5;
+
+  const workingWeight = Number(workingStr) || 0;
+  const steps = useMemo(
+    () => generateWarmupRamp(workingWeight, barWeight, increment, target.isBarbell),
+    [workingWeight, barWeight, increment, target.isBarbell],
+  );
+
+  const handleInsert = () => {
+    if (steps.length === 0) return;
+    onInsert(
+      steps.map((s) => ({
+        weightKg: target.unit === "lb" ? lbToKg(s.weight) : s.weight,
+        reps: s.reps,
+      })),
+    );
+  };
+
+  return (
+    <div
+      onClick={onClose}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-800 dark:bg-[#131822]"
+      >
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <Flame className="h-4 w-4 text-amber-500" />
+            <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+              Warm-Up Ramp Generator
+            </h2>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <p className="mt-1 text-xs text-slate-500">{target.exerciseName}</p>
+
+        <div className="mt-4">
+          <label className="block text-xs font-medium text-slate-500">
+            Target Working Weight ({target.unit})
+          </label>
+          <input
+            type="number"
+            min={0}
+            step={increment}
+            autoFocus
+            value={workingStr}
+            onChange={(e) => setWorkingStr(e.target.value)}
+            className="mt-1.5 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-lg font-semibold text-slate-900 focus:border-amber-500 focus:outline-none dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
+          />
+        </div>
+
+        <div className="mt-4 space-y-1.5">
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+            Generated Warm-Up Sets ({steps.length})
+          </div>
+          {steps.length === 0 ? (
+            <p className="rounded-lg border border-dashed border-slate-200 p-3 text-xs text-slate-500 dark:border-slate-800">
+              Enter a working weight above {barWeight} {target.unit} to generate a ramp.
+            </p>
+          ) : (
+            <ul className="divide-y divide-slate-100 rounded-xl border border-slate-200 bg-slate-50 px-3 dark:divide-slate-800 dark:border-slate-800 dark:bg-[#0B0E14]">
+              {steps.map((s, idx) => (
+                <li
+                  key={idx}
+                  className="flex items-center justify-between py-2 text-xs"
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <span className="inline-flex h-5 w-5 items-center justify-center rounded bg-amber-500/15 text-[10px] font-bold text-amber-500">
+                      W
+                    </span>
+                    <span className="font-semibold text-slate-900 dark:text-slate-100">
+                      {s.weight} {target.unit} × {s.reps} reps
+                    </span>
+                  </span>
+                  <span className="text-slate-500">{s.pct}%</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+
+        <div className="mt-5 flex justify-end gap-2">
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-lg border border-slate-200 px-3.5 py-2 text-xs font-medium text-slate-600 dark:border-slate-700 dark:text-slate-300"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            disabled={steps.length === 0 || isPending}
+            onClick={handleInsert}
+            className="rounded-lg bg-amber-600 px-4 py-2 text-xs font-semibold text-white hover:bg-amber-500 disabled:opacity-40"
+          >
+            {isPending ? "Inserting..." : `Insert ${steps.length} Warm-Up Sets`}
+          </button>
+        </div>
+      </div>
     </div>
   );
 }

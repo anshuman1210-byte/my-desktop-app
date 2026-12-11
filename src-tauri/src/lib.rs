@@ -85,6 +85,7 @@ pub fn run() {
             commands::workouts::workout_move_exercise,
             commands::workouts::workout_toggle_superset,
             commands::workouts::workout_add_set,
+            commands::workouts::workout_prepend_warmup_sets,
             commands::workouts::workout_delete_set,
             commands::workouts::workout_upsert_set,
             commands::workouts::workout_finish,
