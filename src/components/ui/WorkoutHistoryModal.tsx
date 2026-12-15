@@ -1,14 +1,70 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Calendar, Clock, Plus, Save, Share2, Trash2, X } from "lucide-react";
+import { Calendar, Check, Clock, Copy, Plus, Save, Share2, Trash2, X } from "lucide-react";
 import { Exercise, ipc, WorkoutDetail } from "../../lib/ipc";
-import { formatDuration, formatVolume } from "../../lib/units";
+import { formatDistance, formatDuration, formatVolume, formatWeight } from "../../lib/units";
 import { shareOrDownloadWorkoutCard } from "../../lib/workoutShareCard";
 import { READINESS_TAGS, tagChipClasses } from "../../lib/readinessTags";
 import { useSettingsStore } from "../../stores/useSettingsStore";
 import { useSyncStore } from "../../stores/useSyncStore";
+import { toast } from "../../stores/useToastStore";
 import { SetRowEditor } from "../../features/logger/LoggerView";
 import { ExercisePickerModal } from "./ExercisePickerModal";
+
+function buildWorkoutTextSummary(
+  workout: WorkoutDetail,
+  weightUnit: "kg" | "lb",
+  distanceUnit: "km" | "mi",
+): string {
+  const dateStr = new Date(workout.startedAt).toLocaleDateString(undefined, {
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  });
+  const lines: string[] = [
+    `**${workout.title}** — ${dateStr}`,
+    `Duration: ${formatDuration(workout.durationSeconds ?? 0)} | Volume: ${formatVolume(workout.totalVolumeKg, weightUnit)} | Working Sets: ${workout.totalWorkingSets}`,
+  ];
+  if (workout.notes?.trim()) {
+    lines.push(`Notes: ${workout.notes.trim()}`);
+  }
+  lines.push("");
+
+  for (const ex of workout.exercises) {
+    lines.push(`• ${ex.exerciseName}`);
+    const completed = ex.sets.filter((s) => s.isCompleted);
+    const setsToShow = completed.length > 0 ? completed : ex.sets;
+    for (const [idx, s] of setsToShow.entries()) {
+      const tag =
+        s.setType === "warmup"
+          ? " [W]"
+          : s.setType === "dropset"
+            ? " [D]"
+            : s.setType === "failure"
+              ? " [F]"
+              : "";
+      let desc = "";
+      if (ex.exerciseType === "distance_duration") {
+        const parts: string[] = [];
+        if (s.distanceMeters) parts.push(formatDistance(s.distanceMeters, distanceUnit));
+        if (s.durationSeconds) parts.push(formatDuration(s.durationSeconds));
+        desc = parts.join(" · ") || "—";
+      } else if (ex.exerciseType === "duration") {
+        desc = s.durationSeconds ? formatDuration(s.durationSeconds) : "—";
+      } else if (ex.exerciseType === "bodyweight_reps") {
+        desc = s.reps != null ? `${s.reps} reps` : "—";
+      } else {
+        const w = s.weightKg != null ? formatWeight(s.weightKg, weightUnit) : "BW";
+        const r = s.reps != null ? `× ${s.reps}` : "";
+        desc = `${w} ${r}`.trim();
+      }
+      const rpe = s.rpe != null ? ` @ RPE ${s.rpe}` : "";
+      lines.push(`  ${idx + 1}. ${desc}${tag}${rpe}`);
+    }
+  }
+  return lines.join("\n").trim();
+}
 
 export function WorkoutHistoryModal({
   workoutId,
@@ -27,6 +83,7 @@ export function WorkoutHistoryModal({
   const [titleDraft, setTitleDraft] = useState("");
   const [notesDraft, setNotesDraft] = useState("");
   const [metaSaved, setMetaSaved] = useState(false);
+  const [copiedSummary, setCopiedSummary] = useState(false);
   const [showPicker, setShowPicker] = useState(false);
   const [sharingCard, setSharingCard] = useState(false);
 
@@ -76,6 +133,7 @@ export function WorkoutHistoryModal({
       setMetaSaved(true);
       window.setTimeout(() => setMetaSaved(false), 1800);
       invalidateAnalyticsAndHistory();
+      toast.success("Workout title & notes saved");
     },
   });
 
@@ -160,29 +218,56 @@ export function WorkoutHistoryModal({
           </div>
           <div className="flex items-center gap-1.5">
             {workout && (
-              <button
-                type="button"
-                disabled={sharingCard}
-                onClick={async () => {
-                  setSharingCard(true);
-                  try {
-                    await shareOrDownloadWorkoutCard({
-                      workout,
-                      weightUnit: unit,
-                      distanceUnit,
-                    });
-                  } finally {
-                    setSharingCard(false);
-                  }
-                }}
-                title="Share or download workout summary card (PNG)"
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-600 transition hover:border-blue-500/60 hover:text-blue-500 disabled:opacity-50 dark:border-slate-700 dark:text-slate-300"
-              >
-                <Share2 className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">
-                  {sharingCard ? "Rendering..." : "Share Card"}
-                </span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const summary = buildWorkoutTextSummary(workout, unit, distanceUnit);
+                    try {
+                      await navigator.clipboard.writeText(summary);
+                      setCopiedSummary(true);
+                      toast.success("Workout summary copied to clipboard");
+                      window.setTimeout(() => setCopiedSummary(false), 1800);
+                    } catch {
+                      toast.error("Could not access clipboard");
+                    }
+                  }}
+                  title="Copy formatted text summary for notes or sharing"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-600 transition hover:border-emerald-500/60 hover:text-emerald-500 dark:border-slate-700 dark:text-slate-300"
+                >
+                  {copiedSummary ? (
+                    <Check className="h-3.5 w-3.5 text-emerald-500" />
+                  ) : (
+                    <Copy className="h-3.5 w-3.5" />
+                  )}
+                  <span className="hidden sm:inline">
+                    {copiedSummary ? "Copied" : "Copy Log"}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  disabled={sharingCard}
+                  onClick={async () => {
+                    setSharingCard(true);
+                    try {
+                      await shareOrDownloadWorkoutCard({
+                        workout,
+                        weightUnit: unit,
+                        distanceUnit,
+                      });
+                    } finally {
+                      setSharingCard(false);
+                    }
+                  }}
+                  title="Share or download workout summary card (PNG)"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-600 transition hover:border-blue-500/60 hover:text-blue-500 disabled:opacity-50 dark:border-slate-700 dark:text-slate-300"
+                >
+                  <Share2 className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">
+                    {sharingCard ? "Rendering..." : "Share Card"}
+                  </span>
+                </button>
+              </>
             )}
             <button
               type="button"
