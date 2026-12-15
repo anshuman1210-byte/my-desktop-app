@@ -1,4 +1,4 @@
-import { SaveRoutinePayload } from "./ipc";
+import type { SaveRoutinePayload } from "./ipc";
 
 export interface ProgramRoutineTemplate {
   name: string;
@@ -215,6 +215,88 @@ export const PROGRAM_TEMPLATES: ProgramTemplate[] = [
           { exerciseId: "ex-barbell-back-squat", sets: 5, repsMin: 5, repsMax: 5, restSeconds: 180 },
           { exerciseId: "ex-overhead-press-barbell", sets: 5, repsMin: 5, repsMax: 5, restSeconds: 180 },
           { exerciseId: "ex-conventional-deadlift", sets: 1, repsMin: 5, repsMax: 5, restSeconds: 180 },
+        ],
+      },
+    ],
+  },
+  {
+    id: "arnold-split",
+    name: "Arnold Antagonist Split",
+    folderName: "Arnold Split",
+    tag: "High Volume",
+    daysPerWeek: "6 days/wk",
+    description:
+      "Classic Golden-Era antagonist split pairing Chest & Back, Shoulders & Arms, and Legs twice weekly.",
+    routines: [
+      {
+        name: "Chest & Back",
+        notes: "Pair opposing push/pull movements for great pump and recovery.",
+        defaultDays: [1, 4],
+        exercises: [
+          { exerciseId: "ex-barbell-bench-press", sets: 4, repsMin: 6, repsMax: 10, restSeconds: 150 },
+          { exerciseId: "ex-pull-up", sets: 4, repsMin: 6, repsMax: 10, restSeconds: 120 },
+          { exerciseId: "ex-incline-dumbbell-press", sets: 3, repsMin: 8, repsMax: 12, restSeconds: 120 },
+          { exerciseId: "ex-chest-supported-row", sets: 4, repsMin: 8, repsMax: 12, restSeconds: 90 },
+          { exerciseId: "ex-cable-chest-fly", sets: 3, repsMin: 12, repsMax: 15, restSeconds: 60 },
+        ],
+      },
+      {
+        name: "Shoulders & Arms",
+        notes: "Dedicated delt and arm hypertrophy focus.",
+        defaultDays: [2, 5],
+        exercises: [
+          { exerciseId: "ex-arnold-press", sets: 4, repsMin: 8, repsMax: 12, restSeconds: 120 },
+          { exerciseId: "ex-db-lateral-raise", sets: 4, repsMin: 12, repsMax: 15, restSeconds: 60 },
+          { exerciseId: "ex-ez-bar-preacher-curl", sets: 3, repsMin: 8, repsMax: 12, restSeconds: 75 },
+          { exerciseId: "ex-overhead-cable-tricep-ext", sets: 3, repsMin: 10, repsMax: 14, restSeconds: 75 },
+          { exerciseId: "ex-hammer-curl", sets: 3, repsMin: 10, repsMax: 12, restSeconds: 60 },
+        ],
+      },
+      {
+        name: "Legs & Calves",
+        notes: "Balanced quad, hamstring, and calf volume.",
+        defaultDays: [3, 6],
+        exercises: [
+          { exerciseId: "ex-barbell-back-squat", sets: 4, repsMin: 6, repsMax: 8, restSeconds: 180 },
+          { exerciseId: "ex-romanian-deadlift-barbell", sets: 3, repsMin: 8, repsMax: 10, restSeconds: 150 },
+          { exerciseId: "ex-hack-squat", sets: 3, repsMin: 10, repsMax: 12, restSeconds: 120 },
+          { exerciseId: "ex-seated-leg-curl", sets: 3, repsMin: 10, repsMax: 14, restSeconds: 75 },
+          { exerciseId: "ex-standing-calf-raise", sets: 4, repsMin: 12, repsMax: 15, restSeconds: 60 },
+        ],
+      },
+    ],
+  },
+  {
+    id: "dumbbell-home",
+    name: "Dumbbell-Only Home Split",
+    folderName: "Dumbbell Home",
+    tag: "Home Gym",
+    daysPerWeek: "4 days/wk",
+    description:
+      "Complete 4-day Upper/Lower hypertrophy plan requiring only dumbbells and a bench.",
+    routines: [
+      {
+        name: "DB Upper A",
+        notes: "Flat press, single-arm rows, shoulders & biceps.",
+        defaultDays: [1, 4],
+        exercises: [
+          { exerciseId: "ex-dumbbell-bench-press", sets: 4, repsMin: 8, repsMax: 12, restSeconds: 120 },
+          { exerciseId: "ex-single-arm-db-row", sets: 4, repsMin: 8, repsMax: 12, restSeconds: 90 },
+          { exerciseId: "ex-seated-db-shoulder-press", sets: 3, repsMin: 8, repsMax: 12, restSeconds: 120 },
+          { exerciseId: "ex-db-lateral-raise", sets: 3, repsMin: 12, repsMax: 15, restSeconds: 60 },
+          { exerciseId: "ex-incline-db-curl", sets: 3, repsMin: 10, repsMax: 14, restSeconds: 60 },
+        ],
+      },
+      {
+        name: "DB Lower & Core",
+        notes: "Unilateral leg strength, hinges, and core stability.",
+        defaultDays: [2, 5],
+        exercises: [
+          { exerciseId: "ex-bulgarian-split-squat", sets: 4, repsMin: 8, repsMax: 12, restSeconds: 120 },
+          { exerciseId: "ex-romanian-deadlift-db", sets: 4, repsMin: 8, repsMax: 12, restSeconds: 120 },
+          { exerciseId: "ex-standing-calf-raise", sets: 4, repsMin: 12, repsMax: 16, restSeconds: 60 },
+          { exerciseId: "ex-push-up", sets: 2, repsMin: 12, repsMax: 20, restSeconds: 60 },
+          { exerciseId: "ex-plank", sets: 3, repsMin: 1, repsMax: 1, restSeconds: 60 },
         ],
       },
     ],

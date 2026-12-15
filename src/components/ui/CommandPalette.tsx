@@ -4,11 +4,16 @@ import {
   BarChart3,
   Calculator,
   ClipboardList,
+  Cloud,
   Dumbbell,
+  Keyboard,
+  Moon,
   Play,
   Ruler,
   Search,
   Settings,
+  Sun,
+  Timer,
   User,
   Users,
 } from "lucide-react";
@@ -39,6 +44,12 @@ export function CommandPalette({
   onStartEmptyWorkout,
   onStartRoutine,
   onOpenPlateCalc,
+  onOpenShortcuts,
+  onToggleTheme,
+  currentTheme,
+  onStartRestTimer,
+  onSyncNow,
+  isCloudSignedIn,
   onPreviewExercise,
   onSwitchProfile,
 }: {
@@ -47,6 +58,12 @@ export function CommandPalette({
   onStartEmptyWorkout: () => void;
   onStartRoutine: (routineId: string) => void;
   onOpenPlateCalc: () => void;
+  onOpenShortcuts: () => void;
+  onToggleTheme: () => void;
+  currentTheme: "dark" | "light";
+  onStartRestTimer: (seconds: number) => void;
+  onSyncNow?: () => void;
+  isCloudSignedIn?: boolean;
   onPreviewExercise: (exercise: Exercise) => void;
   onSwitchProfile: (profileId: string) => void;
 }) {
@@ -84,14 +101,63 @@ export function CommandPalette({
       {
         id: "action-plate-calc",
         group: "Tools",
-        label: "Open Barbell Plate Calculator",
-        sublabel: "Compute plates per side for any target load",
+        label: "Open Strength & Plate Calculator",
+        sublabel: "Compute barbell plates, 1RM & % training zones",
         icon: Calculator,
         onSelect: () => {
           onClose();
           onOpenPlateCalc();
         },
       },
+      {
+        id: "action-toggle-theme",
+        group: "Actions",
+        label:
+          currentTheme === "dark" ? "Switch to Light Mode" : "Switch to Dark Mode",
+        sublabel: "Toggle app color theme immediately",
+        icon: currentTheme === "dark" ? Sun : Moon,
+        onSelect: () => {
+          onToggleTheme();
+          onClose();
+        },
+      },
+      {
+        id: "action-shortcuts",
+        group: "Tools",
+        label: "Keyboard Shortcuts Cheat Sheet",
+        sublabel: "View global & workout hotkeys (?)",
+        icon: Keyboard,
+        onSelect: () => {
+          onClose();
+          onOpenShortcuts();
+        },
+      },
+      ...(isCloudSignedIn && onSyncNow
+        ? [
+            {
+              id: "action-sync-now",
+              group: "Actions",
+              label: "Sync Now with Supabase Cloud",
+              sublabel: "Push & pull latest workouts, routines, and measurements",
+              icon: Cloud,
+              onSelect: () => {
+                onSyncNow();
+                onClose();
+              },
+            },
+          ]
+        : []),
+      ...[60, 90, 120].map((sec) => ({
+        id: `action-rest-${sec}`,
+        group: "Rest Timer",
+        label: `Start ${sec}s Rest Timer`,
+        sublabel: `Launch countdown (${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")})`,
+        icon: Timer,
+        onSelect: () => {
+          onStartRestTimer(sec);
+          onClose();
+        },
+      })),
       {
         id: "nav-logger",
         group: "Navigate",
@@ -230,6 +296,12 @@ export function CommandPalette({
     onStartEmptyWorkout,
     onStartRoutine,
     onOpenPlateCalc,
+    onOpenShortcuts,
+    onToggleTheme,
+    currentTheme,
+    onStartRestTimer,
+    onSyncNow,
+    isCloudSignedIn,
     onPreviewExercise,
     onSwitchProfile,
   ]);

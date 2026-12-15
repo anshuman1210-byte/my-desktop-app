@@ -13,6 +13,7 @@ import {
   ArrowLeftRight,
   Camera,
   Columns2,
+  Download,
   Eye,
   EyeOff,
   ImagePlus,
@@ -26,7 +27,14 @@ import {
   TrendingUp,
 } from "lucide-react";
 import { ipc, MeasurementMetric, ProgressPhoto } from "../../lib/ipc";
-import { cmToIn, inToCm, kgToLb, lbToKg, todayLocalIsoDate } from "../../lib/units";
+import {
+  cmToIn,
+  downloadOrShareTextFile,
+  inToCm,
+  kgToLb,
+  lbToKg,
+  todayLocalIsoDate,
+} from "../../lib/units";
 import { useSettingsStore } from "../../stores/useSettingsStore";
 import { useSyncStore } from "../../stores/useSyncStore";
 import { toast } from "../../stores/useToastStore";
@@ -489,14 +497,91 @@ function MetricsPanel() {
               </ResponsiveContainer>
             )}
           </div>
+
+          {chartData.length > 0 && (() => {
+            const vals = chartData.map((d) => d.raw);
+            const minVal = Math.min(...vals);
+            const maxVal = Math.max(...vals);
+            const avgVal =
+              Math.round((vals.reduce((a, b) => a + b, 0) / vals.length) * 10) / 10;
+            return (
+              <div className="mt-4 grid grid-cols-3 gap-2 border-t border-slate-100 pt-3 text-center dark:border-slate-800/80">
+                <div className="rounded-lg bg-slate-50 px-2.5 py-2 dark:bg-[#0B0E14]">
+                  <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                    Min
+                  </div>
+                  <div className="mt-0.5 font-mono text-xs font-bold text-slate-900 dark:text-slate-100">
+                    {minVal} {unitLabel}
+                  </div>
+                </div>
+                <div className="rounded-lg bg-slate-50 px-2.5 py-2 dark:bg-[#0B0E14]">
+                  <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                    Average
+                  </div>
+                  <div className="mt-0.5 font-mono text-xs font-bold text-blue-600 dark:text-blue-400">
+                    {avgVal} {unitLabel}
+                  </div>
+                </div>
+                <div className="rounded-lg bg-slate-50 px-2.5 py-2 dark:bg-[#0B0E14]">
+                  <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                    Max
+                  </div>
+                  <div className="mt-0.5 font-mono text-xs font-bold text-slate-900 dark:text-slate-100">
+                    {maxVal} {unitLabel}
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
         </section>
 
         {/* Entries Table */}
         {(series?.points.length ?? 0) > 0 && (
           <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800/80 dark:bg-[#131822]">
-            <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-              Logged Entries
-            </h3>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                Logged Entries ({series?.points.length ?? 0})
+              </h3>
+              <button
+                type="button"
+                onClick={async () => {
+                  const pts = series?.points ?? [];
+                  const csvCell = (val: string) => {
+                    const safe = /^[=+\-@\t\r]/.test(val) ? `'${val}` : val;
+                    return `"${safe.replace(/"/g, '""')}"`;
+                  };
+                  const header = [
+                    "Date",
+                    `${selectedMetric?.name ?? "Metric"} (${unitLabel})`,
+                    `7-Day EMA (${unitLabel})`,
+                    "Notes",
+                  ];
+                  const rows = pts.map((p) => [
+                    p.dateLabel,
+                    String(toDisplay(p.valueCanonical, selectedMetric)),
+                    String(toDisplay(p.ema7Canonical, selectedMetric)),
+                    p.notes ?? "",
+                  ]);
+                  const csv = [header, ...rows]
+                    .map((r) => r.map(csvCell).join(","))
+                    .join("\n");
+                  const slug = (selectedMetric?.name ?? "metric")
+                    .toLowerCase()
+                    .replace(/[^a-z0-9]+/g, "-")
+                    .replace(/(^-|-$)/g, "");
+                  await downloadOrShareTextFile(
+                    csv,
+                    `ironlog-${slug || "measurement"}-${todayLocalIsoDate()}.csv`,
+                    "text/csv",
+                  );
+                  toast.success(`Exported ${pts.length} ${selectedMetric?.name ?? ""} entries to CSV`.trim());
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-medium text-slate-600 transition hover:border-blue-500/50 hover:text-blue-500 dark:border-slate-700 dark:text-slate-300"
+              >
+                <Download className="h-3 w-3" />
+                Export CSV
+              </button>
+            </div>
             <div className="mt-3 divide-y divide-slate-100 dark:divide-slate-800/70">
               {[...(series?.points ?? [])].reverse().map((p) => (
                 <div

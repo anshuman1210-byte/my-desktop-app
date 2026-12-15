@@ -294,6 +294,34 @@ export function SettingsView({ bootstrap }: { bootstrap?: BootstrapInfo }) {
         </p>
       </div>
 
+      {/* Sticky Section Quick-Jump Bar */}
+      <div className="sticky top-0 z-10 -mx-1 flex gap-1.5 overflow-x-auto bg-slate-50/90 px-1 py-2 backdrop-blur-md dark:bg-[#0B0E14]/90">
+        {(
+          [
+            { id: "settings-appearance", label: "Appearance" },
+            { id: "settings-units", label: "Units" },
+            { id: "settings-logger", label: "Logger & Timer" },
+            { id: "settings-plates", label: "Plates" },
+            { id: "settings-cloud", label: "Cloud Sync" },
+            { id: "settings-backups", label: "Backups & Import" },
+            { id: "settings-integrity", label: "SQLite Integrity" },
+          ] as const
+        ).map((sec) => (
+          <button
+            key={sec.id}
+            type="button"
+            onClick={() =>
+              document
+                .getElementById(sec.id)
+                ?.scrollIntoView({ behavior: "smooth", block: "start" })
+            }
+            className="shrink-0 rounded-full border border-slate-200 bg-white px-3 py-1 text-xs font-medium text-slate-600 transition hover:border-blue-500/50 hover:text-blue-600 dark:border-slate-800 dark:bg-[#131822] dark:text-slate-300 dark:hover:text-blue-400"
+          >
+            {sec.label}
+          </button>
+        ))}
+      </div>
+
       {statusMessage && (
         <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-xs font-medium text-emerald-500">
           {statusMessage}
@@ -308,7 +336,10 @@ export function SettingsView({ bootstrap }: { bootstrap?: BootstrapInfo }) {
       )}
 
       {/* Appearance */}
-      <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800/80 dark:bg-[#131822]">
+      <section
+        id="settings-appearance"
+        className="scroll-mt-14 rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800/80 dark:bg-[#131822]"
+      >
         <h2 className="text-sm font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
           Appearance
         </h2>
@@ -345,7 +376,10 @@ export function SettingsView({ bootstrap }: { bootstrap?: BootstrapInfo }) {
       </section>
 
       {/* Units & Analytics */}
-      <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800/80 dark:bg-[#131822]">
+      <section
+        id="settings-units"
+        className="scroll-mt-14 rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800/80 dark:bg-[#131822]"
+      >
         <h2 className="text-sm font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
           Units & Analytics
         </h2>
@@ -532,7 +566,10 @@ export function SettingsView({ bootstrap }: { bootstrap?: BootstrapInfo }) {
       </section>
 
       {/* Workout Logger & Rest Timer */}
-      <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800/80 dark:bg-[#131822]">
+      <section
+        id="settings-logger"
+        className="scroll-mt-14 rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800/80 dark:bg-[#131822]"
+      >
         <div className="flex items-center gap-2">
           <Timer className="h-4 w-4 text-blue-500" />
           <h2 className="text-sm font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
@@ -689,7 +726,10 @@ export function SettingsView({ bootstrap }: { bootstrap?: BootstrapInfo }) {
       </section>
 
       {/* Barbell Plate Calculator */}
-      <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800/80 dark:bg-[#131822]">
+      <section
+        id="settings-plates"
+        className="scroll-mt-14 rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800/80 dark:bg-[#131822]"
+      >
         <div className="flex items-center gap-2">
           <Calculator className="h-4 w-4 text-blue-500" />
           <h2 className="text-sm font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
@@ -763,10 +803,15 @@ export function SettingsView({ bootstrap }: { bootstrap?: BootstrapInfo }) {
       </section>
 
       {/* Cloud Sync (Supabase) */}
-      <CloudSyncCard />
+      <div id="settings-cloud" className="scroll-mt-14">
+        <CloudSyncCard />
+      </div>
 
       {/* Backups & Importers */}
-      <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800/80 dark:bg-[#131822]">
+      <section
+        id="settings-backups"
+        className="scroll-mt-14 rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800/80 dark:bg-[#131822]"
+      >
         <div className="flex items-center gap-2">
           <HardDrive className="h-4 w-4 text-blue-500" />
           <h2 className="text-sm font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
@@ -1008,7 +1053,10 @@ export function SettingsView({ bootstrap }: { bootstrap?: BootstrapInfo }) {
       </section>
 
       {/* Local Storage Diagnostics & Data Integrity */}
-      <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800/80 dark:bg-[#131822]">
+      <section
+        id="settings-integrity"
+        className="scroll-mt-14 rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800/80 dark:bg-[#131822]"
+      >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <ShieldCheck className="h-4 w-4 text-emerald-500" />

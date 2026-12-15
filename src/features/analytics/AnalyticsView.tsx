@@ -86,6 +86,8 @@ export function AnalyticsView() {
   const [exerciseSearch, setExerciseSearch] = useState("");
   const [metric, setMetric] = useState<ProgressMetric>("bestE1rmKg");
   const [prCurrentOnly, setPrCurrentOnly] = useState(true);
+  const [prSearch, setPrSearch] = useState("");
+  const [prTypeFilter, setPrTypeFilter] = useState<string>("all");
   const [cardioMetric, setCardioMetric] = useState<"minutes" | "distance">("minutes");
   const [volumeZonePreset, setVolumeZonePreset] = useState<
     "maintenance" | "hypertrophy" | "high"
@@ -698,9 +700,67 @@ export function AnalyticsView() {
               />
             ))}
           </div>
-          <p className="mt-4 text-[11px] text-slate-500">
+          <p className="mt-3 text-[11px] text-slate-500">
             Each square represents one day over the past 16 weeks.
           </p>
+
+          {/* Weekday Training Cadence */}
+          {(() => {
+            const labels = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+            const counts = [0, 0, 0, 0, 0, 0, 0];
+            for (const cell of calendarDays) {
+              if (cell.count <= 0) continue;
+              const [y, m, d] = cell.date.split("-").map(Number);
+              if (!y || !m || !d) continue;
+              const dow = new Date(y, m - 1, d).getDay(); // 0=Sun..6=Sat
+              const monIdx = (dow + 6) % 7;
+              counts[monIdx] += cell.count;
+            }
+            const maxCount = Math.max(...counts, 0);
+            const topIdx = maxCount > 0 ? counts.indexOf(maxCount) : -1;
+            return (
+              <div className="mt-4 border-t border-slate-100 pt-3.5 dark:border-slate-800/80">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="font-semibold text-slate-600 dark:text-slate-300">
+                    Training Cadence (16w)
+                  </span>
+                  {topIdx >= 0 && (
+                    <span className="rounded-full bg-blue-500/10 px-2 py-0.5 font-semibold text-blue-500">
+                      Top day: {labels[topIdx]} ({maxCount})
+                    </span>
+                  )}
+                </div>
+                <div className="mt-2.5 grid grid-cols-7 gap-1.5">
+                  {labels.map((lbl, idx) => {
+                    const c = counts[idx];
+                    const hPct = maxCount > 0 ? Math.max(10, Math.round((c / maxCount) * 100)) : 0;
+                    const isTop = idx === topIdx && maxCount > 0;
+                    return (
+                      <div
+                        key={lbl}
+                        title={`${lbl}: ${c} session${c === 1 ? "" : "s"}`}
+                        className="flex flex-col items-center gap-1"
+                      >
+                        <div className="flex h-10 w-full items-end justify-center rounded bg-slate-100/80 p-0.5 dark:bg-slate-800/60">
+                          {c > 0 && (
+                            <div
+                              className={`w-full rounded-xs transition-all ${
+                                isTop ? "bg-blue-500" : "bg-emerald-500/75"
+                              }`}
+                              style={{ height: `${hPct}%` }}
+                            />
+                          )}
+                        </div>
+                        <span className="text-[10px] font-medium text-slate-500">
+                          {lbl}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })()}
         </section>
       </div>
         </>
@@ -1700,74 +1760,166 @@ export function AnalyticsView() {
       })()}
 
       {/* Personal Records Ledger */}
-      {activeTab === "prs" && (
-      <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800/80 dark:bg-[#131822]">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <Trophy className="h-4 w-4 text-amber-500" />
-            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-              Personal Records Ledger
-            </h2>
-          </div>
-          <label className="flex items-center gap-2 text-xs text-slate-500">
-            <input
-              type="checkbox"
-              checked={prCurrentOnly}
-              onChange={(e) => setPrCurrentOnly(e.target.checked)}
-              className="rounded border-slate-300"
-            />
-            Current records only
-          </label>
-        </div>
+      {activeTab === "prs" && (() => {
+        const allPrs = prQuery.data ?? [];
+        const normalizedPrSearch = prSearch.trim().toLowerCase();
+        const filteredPrs = allPrs.filter((pr) => {
+          if (prTypeFilter !== "all" && pr.recordType !== prTypeFilter) return false;
+          if (
+            normalizedPrSearch &&
+            !pr.exerciseName.toLowerCase().includes(normalizedPrSearch)
+          ) {
+            return false;
+          }
+          return true;
+        });
 
-        {(prQuery.data ?? []).length === 0 ? (
-          <p className="mt-4 text-center text-xs text-slate-500">
-            Complete workouts to start building your Personal Records ledger.
-          </p>
-        ) : (
-          <div className="mt-4 overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="border-b border-slate-200 text-[11px] uppercase text-slate-500 dark:border-slate-800">
-                <tr>
-                  <th className="py-2 pr-3">Exercise</th>
-                  <th className="py-2 pr-3">Record</th>
-                  <th className="py-2 pr-3">Value</th>
-                  <th className="py-2 pr-3">Previous</th>
-                  <th className="py-2">Date</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
-                {(prQuery.data ?? []).map((pr) => (
-                  <tr key={pr.id}>
-                    <td className="py-2.5 pr-3 font-medium text-slate-900 dark:text-slate-100">
-                      {pr.exerciseName}
-                    </td>
-                    <td className="py-2.5 pr-3 capitalize text-slate-500">
-                      {pr.recordType.replace(/_/g, " ")}
-                    </td>
-                    <td className="py-2.5 pr-3 font-semibold text-amber-500">
-                      {pr.recordType === "max_reps"
-                        ? `${pr.value} reps`
-                        : formatWeight(pr.value, unit)}
-                    </td>
-                    <td className="py-2.5 pr-3 text-slate-400">
-                      {pr.previousValue !== null
-                        ? pr.recordType === "max_reps"
-                          ? `${pr.previousValue} reps`
-                          : formatWeight(pr.previousValue, unit)
-                        : "—"}
-                    </td>
-                    <td className="py-2.5 text-slate-500">
-                      {new Date(pr.achievedAt).toLocaleDateString()}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </section>
-      )}
+        const recordTypes = Array.from(new Set(allPrs.map((p) => p.recordType))).sort();
+
+        const csvCell = (val: string) => {
+          const safe = /^[=+\-@\t\r]/.test(val) ? `'${val}` : val;
+          return `"${safe.replace(/"/g, '""')}"`;
+        };
+
+        const handleExportPrCsv = async () => {
+          const header = ["Exercise", "Record Type", `Value (${unit}/reps)`, "Previous", "Achieved Date"];
+          const rows = filteredPrs.map((pr) => [
+            pr.exerciseName,
+            pr.recordType.replace(/_/g, " "),
+            pr.recordType === "max_reps"
+              ? `${pr.value} reps`
+              : formatWeight(pr.value, unit),
+            pr.previousValue !== null
+              ? pr.recordType === "max_reps"
+                ? `${pr.previousValue} reps`
+                : formatWeight(pr.previousValue, unit)
+              : "",
+            pr.achievedAt.slice(0, 10),
+          ]);
+          const csv = [header, ...rows]
+            .map((row) => row.map(csvCell).join(","))
+            .join("\n");
+          await downloadOrShareTextFile(
+            csv,
+            `ironlog-personal-records-${new Date().toISOString().slice(0, 10)}.csv`,
+            "text/csv",
+          );
+          toast.success(`Exported ${filteredPrs.length} personal records to CSV`);
+        };
+
+        return (
+          <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800/80 dark:bg-[#131822]">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <Trophy className="h-4 w-4 text-amber-500" />
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  Personal Records Ledger
+                </h2>
+                <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] font-semibold text-amber-500">
+                  {filteredPrs.length}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2.5">
+                <label className="flex items-center gap-2 text-xs text-slate-500">
+                  <input
+                    type="checkbox"
+                    checked={prCurrentOnly}
+                    onChange={(e) => setPrCurrentOnly(e.target.checked)}
+                    className="rounded border-slate-300"
+                  />
+                  Current records only
+                </label>
+                {filteredPrs.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => void handleExportPrCsv()}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-600 transition hover:border-blue-500/50 hover:text-blue-500 dark:border-slate-700 dark:text-slate-300"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    Export CSV
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {allPrs.length > 0 && (
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                <div className="relative flex-1 min-w-[180px]">
+                  <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="text"
+                    value={prSearch}
+                    onChange={(e) => setPrSearch(e.target.value)}
+                    placeholder="Filter PRs by exercise..."
+                    className="w-full rounded-lg border border-slate-200 bg-slate-50 py-1.5 pl-8 pr-3 text-xs text-slate-900 focus:border-blue-500 focus:outline-none dark:border-slate-800 dark:bg-[#0B0E14] dark:text-slate-100"
+                  />
+                </div>
+                <select
+                  value={prTypeFilter}
+                  onChange={(e) => setPrTypeFilter(e.target.value)}
+                  className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs capitalize text-slate-900 focus:border-blue-500 focus:outline-none dark:border-slate-800 dark:bg-[#0B0E14] dark:text-slate-100"
+                >
+                  <option value="all">All Record Types</option>
+                  {recordTypes.map((rt) => (
+                    <option key={rt} value={rt}>
+                      {rt.replace(/_/g, " ")}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            {filteredPrs.length === 0 ? (
+              <p className="mt-4 text-center text-xs text-slate-500">
+                {allPrs.length === 0
+                  ? "Complete workouts to start building your Personal Records ledger."
+                  : "No personal records match your current filter."}
+              </p>
+            ) : (
+              <div className="mt-4 overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="border-b border-slate-200 text-[11px] uppercase text-slate-500 dark:border-slate-800">
+                    <tr>
+                      <th className="py-2 pr-3">Exercise</th>
+                      <th className="py-2 pr-3">Record</th>
+                      <th className="py-2 pr-3">Value</th>
+                      <th className="py-2 pr-3">Previous</th>
+                      <th className="py-2">Date</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+                    {filteredPrs.map((pr) => (
+                      <tr key={pr.id}>
+                        <td className="py-2.5 pr-3 font-medium text-slate-900 dark:text-slate-100">
+                          {pr.exerciseName}
+                        </td>
+                        <td className="py-2.5 pr-3 capitalize text-slate-500">
+                          {pr.recordType.replace(/_/g, " ")}
+                        </td>
+                        <td className="py-2.5 pr-3 font-semibold text-amber-500">
+                          {pr.recordType === "max_reps"
+                            ? `${pr.value} reps`
+                            : formatWeight(pr.value, unit)}
+                        </td>
+                        <td className="py-2.5 pr-3 text-slate-400">
+                          {pr.previousValue !== null
+                            ? pr.recordType === "max_reps"
+                              ? `${pr.previousValue} reps`
+                              : formatWeight(pr.previousValue, unit)
+                            : "—"}
+                        </td>
+                        <td className="py-2.5 text-slate-500">
+                          {new Date(pr.achievedAt).toLocaleDateString()}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+        );
+      })()}
     </div>
   );
 }

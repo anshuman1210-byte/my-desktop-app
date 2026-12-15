@@ -18,6 +18,7 @@ import {
   Info,
   Link2,
   List,
+  Pause,
   Pin,
   Play,
   Plus,
@@ -1254,12 +1255,14 @@ export function LoggerView() {
               <div className="min-w-0">
                 <div
                   className={`font-mono text-sm font-bold ${
-                    timer.remainingSeconds <= 10
+                    timer.isPaused
                       ? "text-amber-500"
-                      : "text-blue-600 dark:text-blue-400"
+                      : timer.remainingSeconds <= 10
+                        ? "text-amber-500"
+                        : "text-blue-600 dark:text-blue-400"
                   }`}
                 >
-                  Rest · {formatDuration(timer.remainingSeconds)}
+                  {timer.isPaused ? "Paused" : "Rest"} · {formatDuration(timer.remainingSeconds)}
                 </div>
                 {timer.label && (
                   <div className="truncate text-[11px] text-slate-500">{timer.label}</div>
@@ -1267,6 +1270,19 @@ export function LoggerView() {
               </div>
             </div>
             <div className="flex shrink-0 items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => timer.togglePause()}
+                title={timer.isPaused ? "Resume rest timer" : "Pause rest timer"}
+                aria-label={timer.isPaused ? "Resume rest timer" : "Pause rest timer"}
+                className="inline-flex items-center justify-center rounded-lg border border-slate-200 bg-slate-50 p-1.5 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+              >
+                {timer.isPaused ? (
+                  <Play className="h-3.5 w-3.5" />
+                ) : (
+                  <Pause className="h-3.5 w-3.5" />
+                )}
+              </button>
               <button
                 type="button"
                 onClick={() => timer.adjust(-15)}
