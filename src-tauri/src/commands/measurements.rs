@@ -414,11 +414,13 @@ pub fn photo_save_base64(
     let rel_path = format!("{id}.{ext}");
     let thumb_rel_path = format!("thumbs/{id}.{ext}");
     let dir = photos_dir(&app)?;
-    let thumbs_dir = dir.join("thumbs");
-    fs::create_dir_all(&thumbs_dir)?;
+    let full_dest = crate::commands::sync::resolve_safe_photo_path(&dir, &rel_path)?;
+    let thumb_dest = crate::commands::sync::resolve_safe_photo_path(&dir, &thumb_rel_path)?;
 
-    fs::write(dir.join(&rel_path), &bytes)?;
-    fs::write(dir.join(&thumb_rel_path), &thumb_bytes)?;
+    fs::write(&full_dest, &bytes)?;
+    crate::io::restrict_file_permissions(&full_dest);
+    fs::write(&thumb_dest, &thumb_bytes)?;
+    crate::io::restrict_file_permissions(&thumb_dest);
 
     let digest = sha256_hex(&bytes);
     let now = Utc::now().to_rfc3339();
@@ -490,10 +492,16 @@ pub fn photo_list(
 
     let mut out = Vec::with_capacity(records.len());
     for (id, recorded_at, pose, rel_path, thumb_rel_path, legacy_hint, notes) in records {
-        let thumb_path = dir.join(&thumb_rel_path);
-        let fallback_path = dir.join(&rel_path);
-        let bytes = fs::read(&thumb_path).or_else(|_| fs::read(&fallback_path));
-        if let Ok(bytes) = bytes {
+        let thumb_bytes = crate::commands::sync::resolve_safe_photo_path(&dir, &thumb_rel_path)
+            .ok()
+            .and_then(|p| fs::read(p).ok());
+        let bytes = match thumb_bytes {
+            Some(b) => Some(b),
+            None => crate::commands::sync::resolve_safe_photo_path(&dir, &rel_path)
+                .ok()
+                .and_then(|p| fs::read(p).ok()),
+        };
+        if let Some(bytes) = bytes {
             let mime = mime_for_rel_path(&rel_path, &legacy_hint);
             let b64 = encode_base64(&bytes);
             out.push(ProgressPhotoDto {
@@ -524,7 +532,8 @@ pub fn photo_get_full(
         .map_err(|_| AppError::NotFound(format!("Photo {id} not found")))
     })?;
 
-    let bytes = fs::read(dir.join(&rel_path))?;
+    let safe_path = crate::commands::sync::resolve_safe_photo_path(&dir, &rel_path)?;
+    let bytes = fs::read(&safe_path)?;
     let mime = mime_for_rel_path(&rel_path, &legacy_hint);
     let b64 = encode_base64(&bytes);
     Ok(format!("data:{mime};base64,{b64}"))
@@ -548,9 +557,13 @@ pub fn photo_delete(app: AppHandle, db: State<'_, Database>, id: String) -> AppR
     })?;
 
     if let Some((rel, thumb)) = paths {
-        let _ = fs::remove_file(dir.join(&rel));
+        if let Ok(safe_rel) = crate::commands::sync::resolve_safe_photo_path(&dir, &rel) {
+            let _ = fs::remove_file(safe_rel);
+        }
         if thumb != rel {
-            let _ = fs::remove_file(dir.join(&thumb));
+            if let Ok(safe_thumb) = crate::commands::sync::resolve_safe_photo_path(&dir, &thumb) {
+                let _ = fs::remove_file(safe_thumb);
+            }
         }
     }
     Ok(())

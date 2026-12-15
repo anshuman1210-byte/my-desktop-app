@@ -109,7 +109,7 @@ fn validate_photo_rel_path(rel: &str) -> AppResult<()> {
 
 /// Resolves a validated relative photo path inside `root`, rejecting symlinks and
 /// verifying canonical parent containment inside `root`.
-fn resolve_safe_photo_path(root: &Path, rel: &str) -> AppResult<PathBuf> {
+pub(crate) fn resolve_safe_photo_path(root: &Path, rel: &str) -> AppResult<PathBuf> {
     validate_photo_rel_path(rel)?;
     fs::create_dir_all(root)?;
     let canonical_root = fs::canonicalize(root)?;

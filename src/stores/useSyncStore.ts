@@ -2,6 +2,7 @@ import { QueryClient } from "@tanstack/react-query";
 import { create } from "zustand";
 import { CloudSyncConfig, ipc } from "../lib/ipc";
 import {
+  clearSyncLocalCache,
   runProfileSync,
   signInSupabase,
   signOutSupabase,
@@ -115,11 +116,18 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
   },
 
   signOut: async () => {
+    if (debounceTimer !== null) {
+      window.clearTimeout(debounceTimer);
+      debounceTimer = null;
+    }
     const current = get().config ?? (await ipc.getSyncConfig());
     const cleared = await signOutSupabase(current);
+    clearSyncLocalCache();
     set({
       config: cleared,
       status: "idle",
+      hasPendingChanges: false,
+      lastSyncedAt: null,
       lastSummary: null,
       lastError: null,
     });

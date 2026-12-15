@@ -122,7 +122,18 @@ impl CloudSyncStore {
         let vault_key = load_or_create_vault_key(dir)?;
         let path = dir.join("cloud_sync.json");
 
-        let config = if path.exists() {
+        let config = if let Ok(meta) = fs::symlink_metadata(&path) {
+            if meta.file_type().is_symlink() {
+                return Err(AppError::Validation(
+                    "Refusing to load cloud_sync.json through a symbolic link".to_string(),
+                ));
+            }
+            if !meta.file_type().is_file() {
+                return Err(AppError::Validation(
+                    "cloud_sync.json is not a regular file".to_string(),
+                ));
+            }
+            crate::io::restrict_file_permissions(&path);
             let raw = fs::read_to_string(&path)?;
             let mut parsed = serde_json::from_str::<CloudSyncConfig>(&raw).unwrap_or_default();
             let mut needs_rewrite = false;
@@ -246,12 +257,9 @@ impl CloudSyncStore {
         let tmp_path = path.with_extension("json.tmp");
         let serialized = serde_json::to_string_pretty(&on_disk)?;
         fs::write(&tmp_path, serialized)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600));
-        }
+        crate::io::restrict_file_permissions(&tmp_path);
         fs::rename(&tmp_path, path)?;
+        crate::io::restrict_file_permissions(path);
         Ok(())
     }
 }
@@ -259,6 +267,30 @@ impl CloudSyncStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cloud_sync_store_rejects_symlinks() {
+        let temp_dir =
+            std::env::temp_dir().join(format!("ironlog-cloudsync-sec-{}", Uuid::now_v7()));
+        fs::create_dir_all(&temp_dir).unwrap();
+        let _store = CloudSyncStore::load_or_create(&temp_dir).unwrap();
+
+        #[cfg(unix)]
+        {
+            let link_dir =
+                std::env::temp_dir().join(format!("ironlog-cloudsync-link-{}", Uuid::now_v7()));
+            fs::create_dir_all(&link_dir).unwrap();
+            std::os::unix::fs::symlink(
+                temp_dir.join("cloud_sync.json"),
+                link_dir.join("cloud_sync.json"),
+            )
+            .unwrap();
+            assert!(CloudSyncStore::load_or_create(&link_dir).is_err());
+            let _ = fs::remove_dir_all(&link_dir);
+        }
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
 
     #[test]
     fn validates_supabase_url_strictly() {
