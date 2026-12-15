@@ -16,6 +16,7 @@ export function MuscleHeatmapSvg({ muscles }: { muscles: MuscleVolume[] }) {
   const isDark = theme === "dark";
   const headFill = isDark ? "#334155" : "#94A3B8";
   const [hovered, setHovered] = useState<MuscleVolume | null>(null);
+  const [pinned, setPinned] = useState<MuscleVolume | null>(null);
 
   const byId = useMemo(() => {
     const m = new Map<string, MuscleVolume>();
@@ -31,12 +32,40 @@ export function MuscleHeatmapSvg({ muscles }: { muscles: MuscleVolume[] }) {
   const fillFor = (id: string) =>
     heatColor(byId.get(id)?.effectiveSets ?? 0, maxSets, isDark);
 
-  const bind = (id: string) => ({
-    fill: fillFor(id),
-    className: "cursor-pointer transition-opacity hover:opacity-80",
-    onMouseEnter: () => setHovered(byId.get(id) ?? null),
-    onMouseLeave: () => setHovered(null),
-  });
+  const activeMuscle = hovered ?? pinned;
+
+  const togglePin = (id: string) => {
+    const found = byId.get(id) ?? null;
+    setPinned((prev) => (prev?.muscleId === found?.muscleId ? null : found));
+  };
+
+  const bind = (id: string) => {
+    const item = byId.get(id);
+    const isPinned = pinned?.muscleId === id;
+    const label = item
+      ? `${item.muscleName}: ${item.effectiveSets} effective sets`
+      : id.replace(/_/g, " ");
+    return {
+      fill: fillFor(id),
+      stroke: isPinned ? (isDark ? "#F8FAFC" : "#0F172A") : "transparent",
+      strokeWidth: isPinned ? 1.8 : 0,
+      role: "button" as const,
+      tabIndex: 0,
+      "aria-label": label,
+      className: "cursor-pointer transition-opacity hover:opacity-80 focus:outline-none",
+      onMouseEnter: () => setHovered(item ?? null),
+      onMouseLeave: () => setHovered(null),
+      onFocus: () => setHovered(item ?? null),
+      onBlur: () => setHovered(null),
+      onClick: () => togglePin(id),
+      onKeyDown: (e: React.KeyboardEvent<SVGElement>) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          togglePin(id);
+        }
+      },
+    };
+  };
 
   const legendSwatches = [
     { label: "None", color: isDark ? "#1E293B" : "#CBD5E1" },
@@ -124,17 +153,17 @@ export function MuscleHeatmapSvg({ muscles }: { muscles: MuscleVolume[] }) {
         </div>
       </div>
 
-      <div className="mt-3 h-6 text-center text-xs text-slate-500 dark:text-slate-400">
-        {hovered ? (
+      <div className="mt-3 min-h-6 text-center text-xs text-slate-500 dark:text-slate-400">
+        {activeMuscle ? (
           <span>
             <strong className="text-slate-900 dark:text-slate-100">
-              {hovered.muscleName}
+              {activeMuscle.muscleName}
             </strong>
-            : {hovered.effectiveSets} effective sets ({hovered.primarySets} primary,{" "}
-            {hovered.secondarySets} secondary)
+            : {activeMuscle.effectiveSets} effective sets ({activeMuscle.primarySets} primary,{" "}
+            {activeMuscle.secondarySets} secondary)
           </span>
         ) : (
-          <span>Hover a muscle group to inspect fractional set volume</span>
+          <span>Tap or hover a muscle group to inspect fractional set volume</span>
         )}
       </div>
 

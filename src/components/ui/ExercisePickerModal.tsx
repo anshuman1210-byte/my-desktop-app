@@ -1,9 +1,47 @@
 import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Info, Plus, Search, X } from "lucide-react";
-import { Exercise, ipc } from "../../lib/ipc";
+import { Clock, Info, Plus, Search, X } from "lucide-react";
+import { EquipmentType, Exercise, ipc } from "../../lib/ipc";
 import { formatEquipment } from "../../lib/units";
 import { ExerciseFormModal, ExerciseThumb } from "./ExerciseFormModal";
+
+const RECENT_STORAGE_KEY = "ironlog_recent_picked_exercises";
+
+const EQUIPMENT_OPTIONS: EquipmentType[] = [
+  "barbell",
+  "dumbbell",
+  "machine",
+  "cable",
+  "bodyweight",
+  "kettlebell",
+  "ez_bar",
+  "trap_bar",
+  "smith_machine",
+  "band",
+  "other",
+];
+
+function readRecentExerciseIds(): string[] {
+  try {
+    const raw = localStorage.getItem(RECENT_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed.filter((v): v is string => typeof v === "string").slice(0, 6)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function recordRecentExerciseId(id: string) {
+  try {
+    const next = [id, ...readRecentExerciseIds().filter((x) => x !== id)].slice(0, 6);
+    localStorage.setItem(RECENT_STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // Ignore storage quota / privacy mode
+  }
+}
 
 const SPLIT_CATEGORIES: { value: string; label: string }[] = [
   { value: "", label: "All" },
@@ -26,8 +64,15 @@ export function ExercisePickerModal({
   const [query, setQuery] = useState("");
   const [regionFilter, setRegionFilter] = useState("");
   const [muscleFilter, setMuscleFilter] = useState("");
+  const [equipmentFilter, setEquipmentFilter] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
   const [previewExercise, setPreviewExercise] = useState<Exercise | null>(null);
+  const [recentIds] = useState<string[]>(() => readRecentExerciseIds());
+
+  const handleSelect = (ex: Exercise) => {
+    recordRecentExerciseId(ex.id);
+    onSelect(ex);
+  };
 
   const musclesQuery = useQuery({
     queryKey: ["muscles"],
@@ -35,13 +80,26 @@ export function ExercisePickerModal({
   });
 
   const exercisesQuery = useQuery({
-    queryKey: ["exercises", query, muscleFilter, ""],
+    queryKey: ["exercises", query, muscleFilter, equipmentFilter],
     queryFn: () =>
       ipc.searchExercises({
         query: query || undefined,
         muscleGroupId: muscleFilter || undefined,
+        equipment: equipmentFilter || undefined,
       }),
   });
+
+  const allCatalogQuery = useQuery({
+    queryKey: ["exercises", "", "", ""],
+    queryFn: () => ipc.searchExercises({}),
+    enabled: recentIds.length > 0,
+  });
+
+  const recentExercises = useMemo(() => {
+    if (recentIds.length === 0) return [];
+    const map = new Map((allCatalogQuery.data ?? []).map((e) => [e.id, e]));
+    return recentIds.map((id) => map.get(id)).filter((e): e is Exercise => Boolean(e));
+  }, [recentIds, allCatalogQuery.data]);
 
   const muscleRegionMap = useMemo(() => {
     const map = new Map<string, string>();
@@ -67,7 +125,7 @@ export function ExercisePickerModal({
 
   useEffect(() => {
     setActiveIndex(0);
-  }, [query, regionFilter, muscleFilter]);
+  }, [query, regionFilter, muscleFilter, equipmentFilter]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -85,7 +143,7 @@ export function ExercisePickerModal({
         );
       } else if (e.key === "Enter" && exercises[activeIndex]) {
         e.preventDefault();
-        onSelect(exercises[activeIndex]);
+        handleSelect(exercises[activeIndex]);
       }
     };
     window.addEventListener("keydown", onKey);
@@ -99,6 +157,9 @@ export function ExercisePickerModal({
     >
       <div
         onClick={(e) => e.stopPropagation()}
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
         className="flex max-h-[82vh] w-full max-w-xl flex-col rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-[#131822]"
       >
         <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4 dark:border-slate-800">
@@ -142,8 +203,8 @@ export function ExercisePickerModal({
               );
             })}
           </div>
-          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-12">
-            <div className="relative sm:col-span-7">
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-12">
+            <div className="relative sm:col-span-6">
               <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
               <input
                 type="text"
@@ -157,7 +218,7 @@ export function ExercisePickerModal({
             <select
               value={muscleFilter}
               onChange={(e) => setMuscleFilter(e.target.value)}
-              className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900 sm:col-span-5 dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
+              className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs text-slate-900 sm:col-span-3 dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
             >
               <option value="">
                 {regionFilter ? "All in Category" : "All Muscles"}
@@ -168,17 +229,66 @@ export function ExercisePickerModal({
                 </option>
               ))}
             </select>
+            <select
+              value={equipmentFilter}
+              onChange={(e) => setEquipmentFilter(e.target.value)}
+              className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs text-slate-900 sm:col-span-3 dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
+            >
+              <option value="">All Equipment</option>
+              {EQUIPMENT_OPTIONS.map((eq) => (
+                <option key={eq} value={eq}>
+                  {formatEquipment(eq)}
+                </option>
+              ))}
+            </select>
           </div>
+
+          {!query && !regionFilter && !muscleFilter && !equipmentFilter && recentExercises.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+              <span className="inline-flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                <Clock className="h-3 w-3" />
+                Recent:
+              </span>
+              {recentExercises.map((rex) => (
+                <button
+                  key={`recent-${rex.id}`}
+                  type="button"
+                  onClick={() => handleSelect(rex)}
+                  className="rounded-full border border-blue-500/30 bg-blue-500/10 px-2.5 py-0.5 text-[11px] font-medium text-blue-600 transition hover:bg-blue-600 hover:text-white dark:text-blue-300 dark:hover:bg-blue-600 dark:hover:text-white"
+                >
+                  + {rex.name}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
 
         <div className="flex-1 divide-y divide-slate-100 overflow-y-auto dark:divide-slate-800/70">
-          {exercises.map((ex, idx) => {
+          {exercises.length === 0 ? (
+            <div className="p-8 text-center text-xs text-slate-500">
+              No exercises match your filters.
+              {(query || regionFilter || muscleFilter || equipmentFilter) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setQuery("");
+                    setRegionFilter("");
+                    setMuscleFilter("");
+                    setEquipmentFilter("");
+                  }}
+                  className="ml-2 font-semibold text-blue-500 hover:underline"
+                >
+                  Reset
+                </button>
+              )}
+            </div>
+          ) : exercises.map((ex, idx) => {
             const isHighlighted = idx === activeIndex;
             return (
             <div
               key={ex.id}
               onMouseEnter={() => setActiveIndex(idx)}
-              onClick={() => onSelect(ex)}
+              onClick={() => handleSelect(ex)}
               className={`flex w-full cursor-pointer items-center justify-between gap-3 px-5 py-2.5 text-left transition ${
                 isHighlighted
                   ? "bg-blue-600/10 dark:bg-blue-500/15"

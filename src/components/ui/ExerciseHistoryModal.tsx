@@ -1,15 +1,19 @@
 import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Calculator, Calendar, History, StickyNote, TrendingUp, Trophy, X } from "lucide-react";
+import { Calculator, Calendar, Download, History, StickyNote, TrendingUp, Trophy, X } from "lucide-react";
+import { buildCsv } from "../../lib/csv";
 import { ExerciseHistorySet, ExerciseSessionHistory, ExerciseType, ipc } from "../../lib/ipc";
 import {
   buildRepMaxTable,
+  downloadOrShareTextFile,
   formatDistance,
   formatDuration,
   formatVolume,
   formatWeight,
   kgToLb,
+  todayLocalIsoDate,
 } from "../../lib/units";
+import { toast } from "../../stores/useToastStore";
 
 export interface ExerciseHistoryTarget {
   exerciseId: string;
@@ -178,11 +182,14 @@ export function ExerciseHistoryModal({
       onClick={onClose}
     >
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={`${target.exerciseName} History`}
         className="flex max-h-[88vh] w-full max-w-xl flex-col overflow-hidden rounded-t-2xl border border-slate-200 bg-white shadow-2xl sm:rounded-2xl dark:border-slate-800 dark:bg-[#151923]"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4 dark:border-slate-800">
+        <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-5 py-4 dark:border-slate-800">
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               <History className="h-4 w-4 shrink-0 text-blue-500" />
@@ -191,17 +198,74 @@ export function ExerciseHistoryModal({
               </h2>
             </div>
             <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-              Recent session history & progression
+              Recent session history &amp; progression
             </p>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close exercise history"
-            className="rounded-lg p-1.5 text-slate-400 transition hover:bg-slate-100 hover:text-slate-600 dark:hover:bg-slate-800 dark:hover:text-slate-200"
-          >
-            <X className="h-4 w-4" />
-          </button>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {sessions.length > 0 && (
+              <button
+                type="button"
+                onClick={async () => {
+                  const headers = [
+                    "Date",
+                    "Workout",
+                    "Set #",
+                    "Type",
+                    `Weight (${target.unit})`,
+                    "Reps",
+                    "RPE",
+                    `Est. 1RM (${target.unit})`,
+                  ];
+                  const rows: (string | number | null)[][] = [];
+                  for (const s of sessions) {
+                    for (const [idx, set] of s.sets.entries()) {
+                      rows.push([
+                        s.startedAt.slice(0, 10),
+                        s.workoutTitle,
+                        idx + 1,
+                        set.setType,
+                        set.weightKg != null
+                          ? target.unit === "lb"
+                            ? kgToLb(set.weightKg)
+                            : Math.round(set.weightKg * 10) / 10
+                          : "",
+                        set.reps ?? "",
+                        set.rpe ?? "",
+                        set.e1rmKg != null
+                          ? target.unit === "lb"
+                            ? kgToLb(set.e1rmKg)
+                            : Math.round(set.e1rmKg * 10) / 10
+                          : "",
+                      ]);
+                    }
+                  }
+                  const slug = target.exerciseName
+                    .toLowerCase()
+                    .replace(/[^a-z0-9]+/g, "-")
+                    .replace(/(^-|-$)/g, "");
+                  await downloadOrShareTextFile(
+                    buildCsv(headers, rows),
+                    `ironlog-${slug || "exercise"}-history-${todayLocalIsoDate()}.csv`,
+                    "text/csv",
+                  );
+                  toast.success(`Exported ${rows.length} sets for ${target.exerciseName}`);
+                }}
+                title="Export set-by-set history to CSV"
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-600 transition hover:border-blue-500/60 hover:text-blue-500 dark:border-slate-700 dark:text-slate-300"
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">CSV</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close exercise history"
+              className="rounded-lg p-1.5 text-slate-400 transition hover:bg-slate-100 hover:text-slate-600 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
         </div>
 
         {/* Body */}

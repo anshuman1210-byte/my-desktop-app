@@ -20,6 +20,7 @@ import {
   Sun,
   Timer,
   User,
+  WifiOff,
 } from "lucide-react";
 import { Exercise, ipc } from "./lib/ipc";
 import { formatDuration, initialsFor } from "./lib/units";
@@ -95,6 +96,9 @@ export default function App() {
   const [showGlobalPlateCalc, setShowGlobalPlateCalc] = useState(false);
   const [paletteExercise, setPaletteExercise] = useState<Exercise | null>(null);
   const [showProfileMenu, setShowProfileMenu] = useState(false);
+  const [isOnline, setIsOnline] = useState<boolean>(() =>
+    typeof navigator === "undefined" ? true : navigator.onLine,
+  );
   const hydrateSettings = useSettingsStore((s) => s.hydrate);
   const theme = useSettingsStore((s) => s.settings?.theme ?? "dark");
   const timerSoundEnabled = useSettingsStore(
@@ -177,15 +181,24 @@ export default function App() {
       }
     };
     const onOnline = () => {
+      setIsOnline(true);
+      if (isCloudSignedIn) {
+        toast.info("Back online", "Syncing latest local changes with Supabase...");
+      }
       void syncInBackground(queryClient);
+    };
+    const onOffline = () => {
+      setIsOnline(false);
     };
     document.addEventListener("visibilitychange", onVisibility);
     window.addEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
     return () => {
       document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
     };
-  }, [syncInBackground, queryClient]);
+  }, [syncInBackground, queryClient, isCloudSignedIn]);
 
   useEffect(() => {
     if (bootstrapQuery.data?.settings) {
@@ -637,6 +650,19 @@ export default function App() {
             </button>
           </div>
         </header>
+
+        {!isOnline && (
+          <div
+            role="status"
+            className="flex shrink-0 items-center justify-center gap-2 border-b border-amber-500/30 bg-amber-500/10 px-4 py-1.5 text-[11px] font-medium text-amber-700 dark:text-amber-300"
+          >
+            <WifiOff className="h-3.5 w-3.5 shrink-0" />
+            <span>
+              Offline mode — all workouts are saved locally to SQLite
+              {isCloudSignedIn ? " and will sync when reconnected." : "."}
+            </span>
+          </div>
+        )}
 
         <main
           id="main-content"

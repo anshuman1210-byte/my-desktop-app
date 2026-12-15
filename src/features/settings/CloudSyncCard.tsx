@@ -9,6 +9,8 @@ import {
   Cloud,
   CloudOff,
   Copy,
+  Eye,
+  EyeOff,
   KeyRound,
   LogOut,
   RefreshCw,
@@ -31,6 +33,14 @@ import { useSyncStore } from "../../stores/useSyncStore";
 const DEFAULT_SUPABASE_URL = (import.meta.env.VITE_SUPABASE_URL as string | undefined) ?? "";
 const DEFAULT_SUPABASE_KEY =
   (import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY as string | undefined) ?? "";
+
+function formatRelativeSyncTime(iso: string): string {
+  const diffSec = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 1000));
+  if (Number.isNaN(diffSec) || diffSec < 45) return "Just now";
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
+  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
+  return `${Math.floor(diffSec / 86400)}d ago`;
+}
 
 export function CloudSyncCard() {
   const queryClient = useQueryClient();
@@ -59,6 +69,7 @@ export function CloudSyncCard() {
   const [authMode, setAuthMode] = useState<"signin" | "signup">("signin");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [showGuide, setShowGuide] = useState(false);
   const [authPending, setAuthPending] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -468,8 +479,13 @@ export function CloudSyncCard() {
           {(lastSyncedAt || lastSummary) && (
             <div className="rounded-lg bg-slate-50 px-3 py-2 text-[11px] text-slate-500 dark:bg-[#0B0E14] dark:text-slate-400">
               Last synced:{" "}
-              <strong className="text-slate-700 dark:text-slate-200">
-                {lastSyncedAt ? new Date(lastSyncedAt).toLocaleString() : "Just now"}
+              <strong
+                title={lastSyncedAt ? new Date(lastSyncedAt).toLocaleString() : undefined}
+                className="text-slate-700 dark:text-slate-200"
+              >
+                {lastSyncedAt
+                  ? `${formatRelativeSyncTime(lastSyncedAt)} (${new Date(lastSyncedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })})`
+                  : "Just now"}
               </strong>
               {lastSummary && (
                 <span>
@@ -784,18 +800,32 @@ export function CloudSyncCard() {
             </div>
             <div>
               <label className="block text-xs font-medium text-slate-500">Password</label>
-              <input
-                type="password"
-                autoComplete={authMode === "signin" ? "current-password" : "new-password"}
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder={
-                  authMode === "signup"
-                    ? "10+ chars with letters & numbers"
-                    : "Enter your password"
-                }
-                className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
-              />
+              <div className="relative mt-1">
+                <input
+                  type={showPassword ? "text" : "password"}
+                  autoComplete={authMode === "signin" ? "current-password" : "new-password"}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder={
+                    authMode === "signup"
+                      ? "10+ chars with letters & numbers"
+                      : "Enter your password"
+                  }
+                  className="w-full rounded-lg border border-slate-200 bg-slate-50 py-2 pl-3 pr-9 text-xs text-slate-900 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((v) => !v)}
+                  aria-label={showPassword ? "Hide password" : "Show password"}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                >
+                  {showPassword ? (
+                    <EyeOff className="h-3.5 w-3.5" />
+                  ) : (
+                    <Eye className="h-3.5 w-3.5" />
+                  )}
+                </button>
+              </div>
             </div>
           </div>
 

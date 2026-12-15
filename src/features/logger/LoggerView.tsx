@@ -1098,6 +1098,14 @@ export function LoggerView() {
                   {formatDuration(elapsedSeconds)}
                 </span>
                 <span>Volume: {formatVolume(liveStats.volumeKg, unit)}</span>
+                {liveStats.volumeKg > 0 && elapsedSeconds >= 60 && (
+                  <span
+                    title="Live workout density (total tonnage divided by elapsed minutes)"
+                    className="hidden text-slate-400 sm:inline"
+                  >
+                    ({formatVolume(liveStats.volumeKg / (elapsedSeconds / 60), unit)}/min)
+                  </span>
+                )}
                 <span className="inline-flex items-center gap-1 font-medium text-slate-700 dark:text-slate-300">
                   <Check
                     className={`h-3.5 w-3.5 ${
@@ -1108,6 +1116,31 @@ export function LoggerView() {
                   />
                   {completedTotalSets}/{totalPlannedSets} sets
                 </span>
+                {active.exercises.length >= 2 && (() => {
+                  const allCollapsed = active.exercises.every(
+                    (e) => Boolean(collapsedExerciseIds[e.id]),
+                  );
+                  return (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next: Record<string, boolean> = {};
+                        for (const e of active.exercises) {
+                          next[e.id] = !allCollapsed;
+                        }
+                        setCollapsedExerciseIds(next);
+                      }}
+                      title={
+                        allCollapsed
+                          ? "Expand all exercise cards"
+                          : "Collapse all exercise cards for a compact overview"
+                      }
+                      className="rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-600 transition hover:border-blue-500/40 hover:text-blue-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
+                    >
+                      {allCollapsed ? "Expand All" : "Collapse All"}
+                    </button>
+                  );
+                })()}
                 {completedTotalSets < totalPlannedSets && (
                   <button
                     type="button"
@@ -1128,18 +1161,27 @@ export function LoggerView() {
                   </button>
                 )}
                 <span className="inline-flex items-center gap-1 sm:border-l sm:border-slate-200 sm:pl-3 dark:sm:border-slate-700">
-                  <Timer className="h-3 w-3 text-slate-400" />
-                  {[60, 90, 120, 180].map((sec) => (
-                    <button
-                      key={sec}
-                      type="button"
-                      onClick={() => timer.start(sec, "Manual Rest")}
-                      title={`Start ${sec}s rest timer`}
-                      className="rounded bg-slate-100 px-2 py-1 text-[11px] font-semibold text-slate-600 transition hover:bg-blue-600 hover:text-white md:px-1.5 md:py-0.5 md:text-[10px] dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-blue-600"
-                    >
-                      {sec >= 120 ? `${sec / 60}m` : `${sec}s`}
-                    </button>
-                  ))}
+                  <Timer
+                    className={`h-3 w-3 ${timer.isRunning ? "text-blue-500" : "text-slate-400"}`}
+                  />
+                  {[30, 60, 90, 120, 180].map((sec) => {
+                    const isActivePreset = timer.isRunning && timer.totalSeconds === sec;
+                    return (
+                      <button
+                        key={sec}
+                        type="button"
+                        onClick={() => timer.start(sec, "Manual Rest")}
+                        title={`Start ${sec}s rest timer`}
+                        className={`rounded px-2 py-1 text-[11px] font-semibold transition md:px-1.5 md:py-0.5 md:text-[10px] ${
+                          isActivePreset
+                            ? "bg-blue-600 text-white shadow-2xs"
+                            : "bg-slate-100 text-slate-600 hover:bg-blue-600 hover:text-white dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-blue-600"
+                        }`}
+                      >
+                        {sec >= 120 ? `${sec / 60}m` : `${sec}s`}
+                      </button>
+                    );
+                  })}
                 </span>
                 {active.routineId && settings && (
                   <span className="inline-flex items-center gap-1 sm:border-l sm:border-slate-200 sm:pl-3 dark:sm:border-slate-700">
