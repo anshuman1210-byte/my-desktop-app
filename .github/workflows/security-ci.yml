@@ -92,6 +92,9 @@ jobs:
     name: Rust Dependency CVE Audit (RustSec)
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      checks: write
 
     steps:
       - name: Checkout repository
