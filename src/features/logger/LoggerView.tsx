@@ -63,6 +63,7 @@ import {
 import { useSettingsStore } from "../../stores/useSettingsStore";
 import { useSyncStore } from "../../stores/useSyncStore";
 import { useTimerStore } from "../../stores/useTimerStore";
+import { toast } from "../../stores/useToastStore";
 import { ExercisePickerModal } from "../../components/ui/ExercisePickerModal";
 import { ConfirmDialog } from "../../components/ui/ConfirmDialog";
 import { WorkoutHistoryModal } from "../../components/ui/WorkoutHistoryModal";
@@ -1106,6 +1107,25 @@ export function LoggerView() {
                   />
                   {completedTotalSets}/{totalPlannedSets} sets
                 </span>
+                {completedTotalSets < totalPlannedSets && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nextEx = active.exercises.find((e) =>
+                        e.sets.some((s) => !s.isCompleted),
+                      );
+                      if (nextEx) {
+                        setCollapsedExerciseIds((prev) => ({ ...prev, [nextEx.id]: false }));
+                        document
+                          .getElementById(`active-ex-${nextEx.id}`)
+                          ?.scrollIntoView({ behavior: "smooth", block: "center" });
+                      }
+                    }}
+                    className="rounded-md bg-blue-500/10 px-2 py-0.5 text-[11px] font-semibold text-blue-500 hover:bg-blue-500/20"
+                  >
+                    Next Set ↓
+                  </button>
+                )}
                 <span className="inline-flex items-center gap-1 sm:border-l sm:border-slate-200 sm:pl-3 dark:sm:border-slate-700">
                   <Timer className="h-3 w-3 text-slate-400" />
                   {[60, 90, 120, 180].map((sec) => (
@@ -1330,6 +1350,7 @@ export function LoggerView() {
           return (
           <div
             key={ex.id}
+            id={`active-ex-${ex.id}`}
             draggable
             onDragStart={(e) => {
               setDraggingExId(ex.id);
@@ -2428,11 +2449,31 @@ export function SetRowEditor({
     void persist({ setType: nextType });
   };
 
+  const [justCompleted, setJustCompleted] = useState(false);
+
   const toggleComplete = async () => {
     const nextDone = !setRow.isCompleted;
     const ok = await persist({ isCompleted: nextDone });
-    if (ok && nextDone && autoStartRest && restSec > 0) {
-      startTimer(restSec, exerciseName);
+    if (ok && nextDone) {
+      setJustCompleted(true);
+      window.setTimeout(() => setJustCompleted(false), 500);
+      if (autoStartRest && restSec > 0) {
+        startTimer(restSec, exerciseName);
+      }
+      const parsedW = parseWeightToKg(weightStr, unit);
+      const parsedR = repsStr.trim() ? Number(repsStr) : null;
+      const hitWeightPr =
+        setRow.setType !== "warmup" &&
+        bestWeightKg !== null &&
+        bestWeightKg !== undefined &&
+        parsedW !== null &&
+        parsedW > bestWeightKg;
+      if (hitWeightPr && parsedW !== null) {
+        toast.pr(
+          `New PR: ${exerciseName}!`,
+          `${formatWeight(parsedW, unit)}${parsedR ? ` × ${parsedR} reps` : ""}`,
+        );
+      }
     }
   };
 
@@ -2721,7 +2762,7 @@ export function SetRowEditor({
           {isLivePr && (
             <span
               title="New Personal Record!"
-              className="hidden items-center gap-0.5 rounded-full bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-500 sm:inline-flex"
+              className="animate-pr-pop inline-flex items-center gap-0.5 rounded-full bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-500"
             >
               <Trophy className="h-2.5 w-2.5" />
               PR
@@ -2731,6 +2772,8 @@ export function SetRowEditor({
             type="button"
             onClick={() => void toggleComplete()}
             className={`flex h-9 w-9 items-center justify-center rounded-md transition md:h-7 md:w-7 ${
+              justCompleted ? "animate-set-complete" : ""
+            } ${
               setRow.isCompleted
                 ? "bg-emerald-600 text-white"
                 : "bg-slate-100 text-slate-400 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700"
@@ -2820,6 +2863,13 @@ export function SetRowEditor({
                 <span className="font-medium text-slate-500">{unit.toUpperCase()}:</span>
                 <button
                   type="button"
+                  onClick={() => bumpWeight(-weightStep * 2)}
+                  className="rounded-md border border-slate-200 bg-white px-2 py-1 font-semibold text-slate-600 active:bg-slate-200 dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-300"
+                >
+                  -{weightStep * 2}
+                </button>
+                <button
+                  type="button"
                   onClick={() => bumpWeight(-weightStep)}
                   className="rounded-md border border-slate-200 bg-white px-2 py-1 font-semibold text-slate-700 active:bg-slate-200 dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-200"
                 >
@@ -2831,6 +2881,13 @@ export function SetRowEditor({
                   className="rounded-md border border-slate-200 bg-white px-2 py-1 font-semibold text-slate-700 active:bg-slate-200 dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-200"
                 >
                   +{weightStep}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => bumpWeight(weightStep * 2)}
+                  className="rounded-md border border-slate-200 bg-white px-2 py-1 font-semibold text-slate-600 active:bg-slate-200 dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-300"
+                >
+                  +{weightStep * 2}
                 </button>
               </>
             )}
