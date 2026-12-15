@@ -1,4 +1,4 @@
-import { Exercise, RoutineDetail, RoutineSet, SaveRoutinePayload, SetType } from "./ipc";
+import type { Exercise, RoutineDetail, RoutineSet, SaveRoutinePayload, SetType } from "./ipc";
 
 export interface SharedRoutineExercise {
   exerciseId: string;

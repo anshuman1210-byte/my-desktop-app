@@ -1,4 +1,4 @@
-import { SaveRoutinePayload } from "./ipc";
+import type { SaveRoutinePayload } from "./ipc";
 
 export interface ProgramRoutineTemplate {
   name: string;
