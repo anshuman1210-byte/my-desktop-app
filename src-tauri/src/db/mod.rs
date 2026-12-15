@@ -14,6 +14,7 @@ const MAX_RESTORE_DB_BYTES: u64 = 256 * 1024 * 1024; // 256 MB
 
 const MIGRATION_0001_INIT: &str = include_str!("migrations/0001_init.sql");
 const MIGRATION_0002_CLOUD_SYNC: &str = include_str!("migrations/0002_cloud_sync.sql");
+const MIGRATION_0003_PERF_INDEXES: &str = include_str!("migrations/0003_perf_indexes.sql");
 const SEED_CATALOG_JSON: &str = include_str!("seed_exercises.json");
 
 struct DbInner {
@@ -236,6 +237,8 @@ impl Database {
             PRAGMA foreign_keys = ON;
             PRAGMA synchronous = NORMAL;
             PRAGMA busy_timeout = 5000;
+            PRAGMA temp_store = MEMORY;
+            PRAGMA cache_size = -16000;
             ",
         )?;
         Ok(())
@@ -255,6 +258,7 @@ impl Database {
         let migrations: &[(i64, &str, &str)] = &[
             (1, "0001_init", MIGRATION_0001_INIT),
             (2, "0002_cloud_sync", MIGRATION_0002_CLOUD_SYNC),
+            (3, "0003_perf_indexes", MIGRATION_0003_PERF_INDEXES),
         ];
 
         for (version, name, sql) in migrations {
@@ -388,5 +392,33 @@ mod tests {
         }
 
         let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn migration_0003_creates_composite_perf_indexes() {
+        let db = Database::open_in_memory().expect("in-memory DB should initialize");
+        let index_names: Vec<String> = db
+            .with_conn(|conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT name FROM sqlite_master WHERE type = 'index' AND name LIKE 'idx_%'",
+                )?;
+                let rows = stmt
+                    .query_map([], |r| r.get::<_, String>(0))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(rows)
+            })
+            .expect("index query should succeed");
+
+        for expected in [
+            "idx_workouts_routine_status_started",
+            "idx_workout_sets_we_completed",
+            "idx_routines_folder_sort",
+            "idx_routine_exercises_routine_sort",
+        ] {
+            assert!(
+                index_names.iter().any(|n| n == expected),
+                "missing expected composite index {expected}"
+            );
+        }
     }
 }
