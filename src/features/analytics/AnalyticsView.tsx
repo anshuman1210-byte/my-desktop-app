@@ -41,6 +41,7 @@ import {
 } from "../../lib/units";
 import { useSettingsStore } from "../../stores/useSettingsStore";
 import { toast } from "../../stores/useToastStore";
+import { buildCsv } from "../../lib/csv";
 import { READINESS_TAGS, tagChipClasses } from "../../lib/readinessTags";
 import { MuscleHeatmapSvg } from "./MuscleHeatmapSvg";
 
@@ -1776,11 +1777,6 @@ export function AnalyticsView() {
 
         const recordTypes = Array.from(new Set(allPrs.map((p) => p.recordType))).sort();
 
-        const csvCell = (val: string) => {
-          const safe = /^[=+\-@\t\r]/.test(val) ? `'${val}` : val;
-          return `"${safe.replace(/"/g, '""')}"`;
-        };
-
         const handleExportPrCsv = async () => {
           const header = ["Exercise", "Record Type", `Value (${unit}/reps)`, "Previous", "Achieved Date"];
           const rows = filteredPrs.map((pr) => [
@@ -1796,9 +1792,7 @@ export function AnalyticsView() {
               : "",
             pr.achievedAt.slice(0, 10),
           ]);
-          const csv = [header, ...rows]
-            .map((row) => row.map(csvCell).join(","))
-            .join("\n");
+          const csv = buildCsv(header, rows);
           await downloadOrShareTextFile(
             csv,
             `ironlog-personal-records-${new Date().toISOString().slice(0, 10)}.csv`,

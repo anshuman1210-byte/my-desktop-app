@@ -26,6 +26,7 @@ import {
   TrendingDown,
   TrendingUp,
 } from "lucide-react";
+import { buildCsv } from "../../lib/csv";
 import { ipc, MeasurementMetric, ProgressPhoto } from "../../lib/ipc";
 import {
   cmToIn,
@@ -546,10 +547,6 @@ function MetricsPanel() {
                 type="button"
                 onClick={async () => {
                   const pts = series?.points ?? [];
-                  const csvCell = (val: string) => {
-                    const safe = /^[=+\-@\t\r]/.test(val) ? `'${val}` : val;
-                    return `"${safe.replace(/"/g, '""')}"`;
-                  };
                   const header = [
                     "Date",
                     `${selectedMetric?.name ?? "Metric"} (${unitLabel})`,
@@ -558,13 +555,11 @@ function MetricsPanel() {
                   ];
                   const rows = pts.map((p) => [
                     p.dateLabel,
-                    String(toDisplay(p.valueCanonical, selectedMetric)),
-                    String(toDisplay(p.ema7Canonical, selectedMetric)),
+                    toDisplay(p.valueCanonical, selectedMetric),
+                    toDisplay(p.ema7Canonical, selectedMetric),
                     p.notes ?? "",
                   ]);
-                  const csv = [header, ...rows]
-                    .map((r) => r.map(csvCell).join(","))
-                    .join("\n");
+                  const csv = buildCsv(header, rows);
                   const slug = (selectedMetric?.name ?? "metric")
                     .toLowerCase()
                     .replace(/[^a-z0-9]+/g, "-")
