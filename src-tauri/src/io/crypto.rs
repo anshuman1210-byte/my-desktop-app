@@ -1,11 +1,15 @@
 use std::fs;
-use std::io::Read;
 use std::path::Path;
 
-use uuid::Uuid;
-
 use crate::commands::measurements::{decode_base64, encode_base64};
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
+
+fn scrub_bytes(buf: &mut [u8]) {
+    for b in buf.iter_mut() {
+        *b = 0;
+    }
+    std::hint::black_box(buf);
+}
 
 const K: [u32; 64] = [
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
@@ -125,7 +129,12 @@ pub fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
     let mut outer_in = [0u8; 96];
     outer_in[..64].copy_from_slice(&opad);
     outer_in[64..].copy_from_slice(&inner_hash);
-    sha256_bytes(&outer_in)
+    let mac = sha256_bytes(&outer_in);
+    scrub_bytes(&mut k_block);
+    scrub_bytes(&mut ipad);
+    scrub_bytes(&mut opad);
+    scrub_bytes(&mut outer_in);
+    mac
 }
 
 pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
@@ -139,51 +148,44 @@ pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
+/// Generates cryptographically secure random bytes using the OS CSPRNG across
+/// macOS, iOS, Linux, and Windows (`getrandom`). Fails closed if the OS entropy
+/// source is unavailable rather than falling back to predictable timestamps.
 pub fn os_random_bytes<const N: usize>() -> [u8; N] {
     let mut buf = [0u8; N];
-    if let Ok(mut f) = fs::File::open("/dev/urandom") {
-        if f.read_exact(&mut buf).is_ok() {
-            return buf;
-        }
-    }
-    // Fallback entropy mixing from fresh UUIDs
-    let mut filled = 0;
-    while filled < N {
-        let u1 = Uuid::now_v7();
-        let u2 = Uuid::now_v7();
-        let mut seed = [0u8; 32];
-        seed[..16].copy_from_slice(u1.as_bytes());
-        seed[16..].copy_from_slice(u2.as_bytes());
-        let block = sha256_bytes(&seed);
-        let take = (N - filled).min(32);
-        buf[filled..filled + take].copy_from_slice(&block[..take]);
-        filled += take;
-    }
+    getrandom::fill(&mut buf).expect("OS cryptographic random number generator failed");
     buf
 }
 
 /// Loads or initializes a `0o600` 32-byte device-local vault key used to encrypt
-/// session secrets at rest in `cloud_sync.json`.
+/// session secrets at rest in `cloud_sync.json`. Rejects symlinks.
 pub fn load_or_create_vault_key(app_data_dir: &Path) -> AppResult<[u8; 32]> {
     let key_path = app_data_dir.join(".vault_key");
-    if key_path.is_file() {
-        let raw = fs::read(&key_path)?;
-        if raw.len() == 32 {
-            let mut key = [0u8; 32];
-            key.copy_from_slice(&raw);
-            return Ok(key);
+    if let Ok(meta) = fs::symlink_metadata(&key_path) {
+        if meta.file_type().is_symlink() {
+            return Err(AppError::Validation(
+                "Refusing to load vault key through a symbolic link".to_string(),
+            ));
+        }
+        if meta.file_type().is_file() {
+            crate::io::restrict_file_permissions(&key_path);
+            let mut raw = fs::read(&key_path)?;
+            if raw.len() == 32 {
+                let mut key = [0u8; 32];
+                key.copy_from_slice(&raw);
+                scrub_bytes(&mut raw);
+                return Ok(key);
+            }
+            scrub_bytes(&mut raw);
         }
     }
 
     let key = os_random_bytes::<32>();
     let tmp = app_data_dir.join(".vault_key.tmp");
     fs::write(&tmp, key)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
-    }
+    crate::io::restrict_file_permissions(&tmp);
     fs::rename(&tmp, &key_path)?;
+    crate::io::restrict_file_permissions(&key_path);
     Ok(key)
 }
 
@@ -208,8 +210,8 @@ fn xor_keystream(enc_key: &[u8; 32], nonce: &[u8; 16], data: &[u8]) -> Vec<u8> {
 
 /// Authenticated Encrypt-then-MAC (`SHA-256-CTR` + `HMAC-SHA256`) for local secret storage.
 pub fn seal_secret(master_key: &[u8; 32], plaintext: &str) -> String {
-    let enc_key = hmac_sha256(master_key, b"ironlog-enc-v1");
-    let mac_key = hmac_sha256(master_key, b"ironlog-mac-v1");
+    let mut enc_key = hmac_sha256(master_key, b"ironlog-enc-v1");
+    let mut mac_key = hmac_sha256(master_key, b"ironlog-mac-v1");
     let nonce = os_random_bytes::<16>();
     let ct = xor_keystream(&enc_key, &nonce, plaintext.as_bytes());
 
@@ -218,6 +220,8 @@ pub fn seal_secret(master_key: &[u8; 32], plaintext: &str) -> String {
     mac_input.extend_from_slice(&nonce);
     mac_input.extend_from_slice(&ct);
     let tag = hmac_sha256(&mac_key, &mac_input);
+    scrub_bytes(&mut enc_key);
+    scrub_bytes(&mut mac_key);
 
     format!(
         "{SEAL_PREFIX}{}.{}.{}",
@@ -251,19 +255,21 @@ pub fn open_secret(master_key: &[u8; 32], stored: &str) -> Result<(String, bool)
     let ct = decode_base64(ct_b64).ok_or("Invalid ciphertext base64")?;
     let tag = decode_base64(tag_b64).ok_or("Invalid MAC tag base64")?;
 
-    let mac_key = hmac_sha256(master_key, b"ironlog-mac-v1");
+    let mut mac_key = hmac_sha256(master_key, b"ironlog-mac-v1");
     let mut mac_input = Vec::with_capacity(SEAL_PREFIX.len() + 16 + ct.len());
     mac_input.extend_from_slice(SEAL_PREFIX.as_bytes());
     mac_input.extend_from_slice(&nonce);
     mac_input.extend_from_slice(&ct);
     let expected_tag = hmac_sha256(&mac_key, &mac_input);
+    scrub_bytes(&mut mac_key);
 
     if !constant_time_eq(&expected_tag, &tag) {
         return Err("Encrypted secret failed authentication check");
     }
 
-    let enc_key = hmac_sha256(master_key, b"ironlog-enc-v1");
+    let mut enc_key = hmac_sha256(master_key, b"ironlog-enc-v1");
     let pt_bytes = xor_keystream(&enc_key, &nonce, &ct);
+    scrub_bytes(&mut enc_key);
     let pt = String::from_utf8(pt_bytes).map_err(|_| "Decrypted secret is not valid UTF-8")?;
     Ok((pt, false))
 }
@@ -271,6 +277,37 @@ pub fn open_secret(master_key: &[u8; 32], stored: &str) -> Result<(String, bool)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn os_random_bytes_generates_distinct_high_entropy_outputs() {
+        let a = os_random_bytes::<32>();
+        let b = os_random_bytes::<32>();
+        assert_ne!(a, b);
+        assert_ne!(a, [0u8; 32]);
+    }
+
+    #[test]
+    fn load_or_create_vault_key_rejects_symlinks() {
+        let temp_dir =
+            std::env::temp_dir().join(format!("ironlog-vault-test-{}", uuid::Uuid::now_v7()));
+        fs::create_dir_all(&temp_dir).unwrap();
+        let k1 = load_or_create_vault_key(&temp_dir).unwrap();
+        let k2 = load_or_create_vault_key(&temp_dir).unwrap();
+        assert_eq!(k1, k2);
+
+        #[cfg(unix)]
+        {
+            let link_dir =
+                std::env::temp_dir().join(format!("ironlog-vault-link-{}", uuid::Uuid::now_v7()));
+            fs::create_dir_all(&link_dir).unwrap();
+            std::os::unix::fs::symlink(temp_dir.join(".vault_key"), link_dir.join(".vault_key"))
+                .unwrap();
+            assert!(load_or_create_vault_key(&link_dir).is_err());
+            let _ = fs::remove_dir_all(&link_dir);
+        }
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
 
     #[test]
     fn hmac_sha256_matches_rfc4231_vector() {
