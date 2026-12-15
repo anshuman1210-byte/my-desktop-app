@@ -600,10 +600,16 @@ export const ipc = {
   restoreSqliteBackup: (backupName: string) =>
     invoke<string>("backup_restore_sqlite", { backupName }),
   listBackups: () => invoke<BackupFileInfo[]>("backup_list"),
-  exportFullJson: () => invoke<ExportJsonResult>("export_full_json"),
+  exportFullJson: (passphrase?: string | null) =>
+    invoke<ExportJsonResult>("export_full_json", {
+      passphrase: passphrase?.trim() ? passphrase.trim() : null,
+    }),
   exportWorkoutsCsv: () => invoke<ExportCsvResult>("export_workouts_csv"),
-  importFullJson: (jsonContent: string) =>
-    invoke<ImportSummary>("import_full_json", { jsonContent }),
+  importFullJson: (jsonContent: string, passphrase?: string | null) =>
+    invoke<ImportSummary>("import_full_json", {
+      jsonContent,
+      passphrase: passphrase?.trim() ? passphrase.trim() : null,
+    }),
   importCsv: (
     format: "hevy" | "strong",
     csvContent: string,

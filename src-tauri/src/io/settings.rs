@@ -180,14 +180,21 @@ impl SettingsStore {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
-        if path.exists() {
-            let raw = fs::read_to_string(path)?;
-            Ok(serde_json::from_str::<AppSettings>(&raw).unwrap_or_default())
-        } else {
-            let defaults = AppSettings::default();
-            Self::write_atomic(path, &defaults)?;
-            Ok(defaults)
+        if let Ok(meta) = fs::symlink_metadata(path) {
+            if meta.file_type().is_symlink() {
+                return Err(AppError::Validation(
+                    "Refusing to load settings through a symbolic link".to_string(),
+                ));
+            }
+            if meta.file_type().is_file() {
+                crate::io::restrict_file_permissions(path);
+                let raw = fs::read_to_string(path)?;
+                return Ok(serde_json::from_str::<AppSettings>(&raw).unwrap_or_default());
+            }
         }
+        let defaults = AppSettings::default();
+        Self::write_atomic(path, &defaults)?;
+        Ok(defaults)
     }
 
     fn validate(settings: &AppSettings) -> AppResult<()> {
@@ -214,6 +221,19 @@ impl SettingsStore {
                 "Secondary muscle factor must be between 0.0 and 1.0".to_string(),
             ));
         }
+        if let Some(ref custom_dir) = settings.backup.custom_export_dir {
+            let trimmed = custom_dir.trim();
+            if trimmed.len() > 512
+                || trimmed.contains('\0')
+                || Path::new(trimmed)
+                    .components()
+                    .any(|c| matches!(c, std::path::Component::ParentDir))
+            {
+                return Err(AppError::Validation(
+                    "Invalid custom export directory path".to_string(),
+                ));
+            }
+        }
         Ok(())
     }
 
@@ -221,7 +241,9 @@ impl SettingsStore {
         let tmp_path = path.with_extension("json.tmp");
         let serialized = serde_json::to_string_pretty(settings)?;
         fs::write(&tmp_path, serialized)?;
+        crate::io::restrict_file_permissions(&tmp_path);
         fs::rename(&tmp_path, path)?;
+        crate::io::restrict_file_permissions(path);
         Ok(())
     }
 }

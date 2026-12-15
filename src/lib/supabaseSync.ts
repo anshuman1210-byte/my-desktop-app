@@ -8,6 +8,18 @@ import {
 } from "./ipc";
 
 const PHOTO_BUCKET = "ironlog-photos";
+const FETCH_TIMEOUT_MS = 25_000;
+const MAX_PHOTO_DOWNLOAD_BYTES = 10 * 1024 * 1024; // 10 MB
+
+// Single-flight lock so concurrent callers never race Supabase rotating refresh tokens
+let inFlightRefresh: Promise<CloudSyncConfig> | null = null;
+
+export class SessionRevokedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "SessionRevokedError";
+  }
+}
 
 export interface AuthSessionResponse {
   access_token?: string;
@@ -89,11 +101,51 @@ function assertValidSupabaseUrl(url: string): string {
   return clean;
 }
 
+function assertValidSupabaseEndpoint(rawUrl: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new Error("Invalid Supabase endpoint URL.");
+  }
+  assertValidSupabaseUrl(parsed.origin);
+  if (parsed.username || parsed.password) {
+    throw new Error("Credentials in Supabase URL are not permitted.");
+  }
+  return rawUrl;
+}
+
+async function secureFetch(
+  url: string,
+  init: RequestInit = {},
+  timeoutMs = FETCH_TIMEOUT_MS,
+): Promise<Response> {
+  assertValidSupabaseEndpoint(url);
+  const controller = new AbortController();
+  const timer = globalThis.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, {
+      ...init,
+      redirect: "error",
+      referrerPolicy: "no-referrer",
+      credentials: "omit",
+      signal: controller.signal,
+    });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "AbortError") {
+      throw new Error("Cloud Sync request timed out. Check your connection and try again.");
+    }
+    throw err;
+  } finally {
+    globalThis.clearTimeout(timer);
+  }
+}
+
 export function redactSecrets(message: string): string {
   return message
     .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, "Bearer [REDACTED]")
     .replace(/eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]*/g, "[JWT_REDACTED]")
-    .replace(/\b(?:sb_(?:publishable|secret)|ilw)_[A-Za-z0-9_-]{8,}\b/g, "[TOKEN_REDACTED]");
+    .replace(/\b(?:sb_(?:publishable|secret)|ilaw|ilw)_[A-Za-z0-9_-]{8,}\b/g, "[TOKEN_REDACTED]");
 }
 
 function extractApiError(data: unknown, fallback: string): string {
@@ -150,6 +202,23 @@ function writeUploadedPhotoSet(userId: string, profileId: string, set: Set<strin
   }
 }
 
+export function clearSyncLocalCache(): void {
+  try {
+    const keysToRemove: string[] = [];
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith("ironlog_uploaded_photos_v1:")) {
+        keysToRemove.push(k);
+      }
+    }
+    for (const k of keysToRemove) {
+      localStorage.removeItem(k);
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+}
+
 function maxIso(a: string | null, b: string | null): string | null {
   if (!a) return b;
   if (!b) return a;
@@ -167,7 +236,7 @@ export async function signUpSupabase(
   currentConfig: CloudSyncConfig,
 ): Promise<{ config: CloudSyncConfig; needsEmailConfirmation: boolean }> {
   const baseUrl = assertValidSupabaseUrl(supabaseUrl);
-  const res = await fetch(`${baseUrl}/auth/v1/signup`, {
+  const res = await secureFetch(`${baseUrl}/auth/v1/signup`, {
     method: "POST",
     headers: {
       apikey: anonKey.trim(),
@@ -210,7 +279,7 @@ export async function signInSupabase(
   currentConfig: CloudSyncConfig,
 ): Promise<CloudSyncConfig> {
   const baseUrl = assertValidSupabaseUrl(supabaseUrl);
-  const res = await fetch(`${baseUrl}/auth/v1/token?grant_type=password`, {
+  const res = await secureFetch(`${baseUrl}/auth/v1/token?grant_type=password`, {
     method: "POST",
     headers: {
       apikey: anonKey.trim(),
@@ -239,10 +308,29 @@ export async function signInSupabase(
   return ipc.saveSyncConfig(nextConfig);
 }
 
-export async function signOutSupabase(config: CloudSyncConfig): Promise<CloudSyncConfig> {
+export async function signOutSupabase(
+  config: CloudSyncConfig,
+  opts?: { scope?: "local" | "global"; revokeWatchTokenProfileId?: string | null },
+): Promise<CloudSyncConfig> {
+  const scope = opts?.scope ?? "local";
   if (config.supabaseUrl && config.supabaseAnonKey && config.accessToken) {
     try {
-      await fetch(`${normalizeUrl(config.supabaseUrl)}/auth/v1/logout`, {
+      const baseUrl = assertValidSupabaseUrl(config.supabaseUrl);
+      if (scope === "global" && opts?.revokeWatchTokenProfileId && config.userId) {
+        await secureFetch(
+          `${baseUrl}/rest/v1/ironlog_webhook_tokens?user_id=eq.${encodeURIComponent(
+            config.userId,
+          )}&profile_id=eq.${encodeURIComponent(opts.revokeWatchTokenProfileId)}`,
+          {
+            method: "DELETE",
+            headers: {
+              apikey: config.supabaseAnonKey,
+              Authorization: `Bearer ${config.accessToken}`,
+            },
+          },
+        ).catch(() => {});
+      }
+      await secureFetch(`${baseUrl}/auth/v1/logout?scope=${scope}`, {
         method: "POST",
         headers: {
           apikey: config.supabaseAnonKey,
@@ -253,6 +341,7 @@ export async function signOutSupabase(config: CloudSyncConfig): Promise<CloudSyn
       // Clear local session even if offline
     }
   }
+  clearSyncLocalCache();
   return ipc.clearSyncSession();
 }
 
@@ -261,6 +350,7 @@ export async function ensureFreshSession(config: CloudSyncConfig): Promise<Cloud
     throw new Error("Not signed in to Supabase Cloud Sync");
   }
 
+  const baseUrl = assertValidSupabaseUrl(config.supabaseUrl);
   const nowSec = Math.floor(Date.now() / 1000);
   if (config.expiresAt && config.expiresAt - nowSec > 60) {
     return config;
@@ -270,32 +360,48 @@ export async function ensureFreshSession(config: CloudSyncConfig): Promise<Cloud
     return config;
   }
 
-  const baseUrl = normalizeUrl(config.supabaseUrl);
-  const res = await fetch(`${baseUrl}/auth/v1/token?grant_type=refresh_token`, {
-    method: "POST",
-    headers: {
-      apikey: config.supabaseAnonKey,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({ refresh_token: config.refreshToken }),
-  });
-
-  const data = (await res.json().catch(() => ({}))) as AuthSessionResponse;
-  if (!res.ok || !data.access_token) {
-    throw new Error(
-      extractApiError(data, "Supabase session expired. Please sign in again."),
-    );
+  if (inFlightRefresh) {
+    return inFlightRefresh;
   }
 
-  return ipc.saveSyncConfig({
-    ...config,
-    accessToken: data.access_token,
-    refreshToken: data.refresh_token ?? config.refreshToken,
-    expiresAt:
-      data.expires_at ?? Math.floor(Date.now() / 1000) + (data.expires_in ?? 3600),
-    userId: data.user?.id ?? config.userId,
-    userEmail: data.user?.email ?? config.userEmail,
+  inFlightRefresh = (async () => {
+    const res = await secureFetch(`${baseUrl}/auth/v1/token?grant_type=refresh_token`, {
+      method: "POST",
+      headers: {
+        apikey: config.supabaseAnonKey,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ refresh_token: config.refreshToken }),
+    });
+
+    const data = (await res.json().catch(() => ({}))) as AuthSessionResponse;
+    if (!res.ok || !data.access_token) {
+      if (res.status === 400 || res.status === 401) {
+        clearSyncLocalCache();
+        await ipc.clearSyncSession().catch(() => {});
+        throw new SessionRevokedError(
+          "Your cloud session expired or was signed out from another device. Please sign in again.",
+        );
+      }
+      throw new Error(
+        extractApiError(data, "Supabase session expired. Please sign in again."),
+      );
+    }
+
+    return ipc.saveSyncConfig({
+      ...config,
+      accessToken: data.access_token,
+      refreshToken: data.refresh_token ?? config.refreshToken,
+      expiresAt:
+        data.expires_at ?? Math.floor(Date.now() / 1000) + (data.expires_in ?? 3600),
+      userId: data.user?.id ?? config.userId,
+      userEmail: data.user?.email ?? config.userEmail,
+    });
+  })().finally(() => {
+    inFlightRefresh = null;
   });
+
+  return inFlightRefresh;
 }
 
 // ============================================================
@@ -310,7 +416,7 @@ async function uploadStorageObject(
   mimeType: string,
 ): Promise<void> {
   const bytes = base64ToUint8Array(base64);
-  const res = await fetch(
+  const res = await secureFetch(
     `${baseUrl}/storage/v1/object/${PHOTO_BUCKET}/${objectPath}`,
     {
       method: "POST",
@@ -337,7 +443,7 @@ async function downloadStorageObjectBase64(
   accessToken: string,
   objectPath: string,
 ): Promise<string | null> {
-  const res = await fetch(
+  const res = await secureFetch(
     `${baseUrl}/storage/v1/object/authenticated/${PHOTO_BUCKET}/${objectPath}`,
     {
       method: "GET",
@@ -356,7 +462,14 @@ async function downloadStorageObjectBase64(
       extractApiError(errBody, `Failed to download photo (${res.status})`),
     );
   }
+  const declaredLen = Number(res.headers.get("content-length") ?? "0");
+  if (Number.isFinite(declaredLen) && declaredLen > MAX_PHOTO_DOWNLOAD_BYTES) {
+    throw new Error("Remote progress photo exceeds the 10 MB safety limit.");
+  }
   const buf = await res.arrayBuffer();
+  if (buf.byteLength > MAX_PHOTO_DOWNLOAD_BYTES) {
+    throw new Error("Remote progress photo exceeds the 10 MB safety limit.");
+  }
   return uint8ArrayToBase64(new Uint8Array(buf));
 }
 
@@ -368,7 +481,7 @@ async function deleteStorageObjects(
 ): Promise<void> {
   if (prefixes.length === 0) return;
   try {
-    await fetch(`${baseUrl}/storage/v1/object/${PHOTO_BUCKET}`, {
+    await secureFetch(`${baseUrl}/storage/v1/object/${PHOTO_BUCKET}`, {
       method: "DELETE",
       headers: {
         apikey: anonKey,
@@ -389,7 +502,7 @@ export async function runProfileSync(): Promise<SyncRunSummary> {
   const rawConfig = await ipc.getSyncConfig();
   const config = await ensureFreshSession(rawConfig);
 
-  const baseUrl = normalizeUrl(config.supabaseUrl);
+  const baseUrl = assertValidSupabaseUrl(config.supabaseUrl);
   const anonKey = config.supabaseAnonKey;
   const token = config.accessToken!;
   const userId = config.userId!;
@@ -405,7 +518,7 @@ export async function runProfileSync(): Promise<SyncRunSummary> {
   const profileId = snapshot.profile.profileId;
 
   // 2. Pull ALL remote profiles for this user (enables multi-profile sync across devices)
-  const profRes = await fetch(
+  const profRes = await secureFetch(
     `${baseUrl}/rest/v1/ironlog_profiles?user_id=eq.${encodeURIComponent(
       userId,
     )}&select=*`,
@@ -452,7 +565,7 @@ export async function runProfileSync(): Promise<SyncRunSummary> {
       params.append("server_updated_at", `gt.${cursor}`);
     }
 
-    const entRes = await fetch(`${baseUrl}/rest/v1/ironlog_entities?${params.toString()}`, {
+    const entRes = await secureFetch(`${baseUrl}/rest/v1/ironlog_entities?${params.toString()}`, {
       headers,
     });
     if (!entRes.ok) {
@@ -529,7 +642,7 @@ export async function runProfileSync(): Promise<SyncRunSummary> {
       deleted_at: e.deletedAt,
     }));
 
-    const pushRes = await fetch(
+    const pushRes = await secureFetch(
       `${baseUrl}/rest/v1/ironlog_entities?on_conflict=user_id,profile_id,entity_type,entity_id`,
       {
         method: "POST",
@@ -602,7 +715,7 @@ export async function runProfileSync(): Promise<SyncRunSummary> {
   }
 
   if (profilesToPush.length > 0) {
-    const profPushRes = await fetch(
+    const profPushRes = await secureFetch(
       `${baseUrl}/rest/v1/ironlog_profiles?on_conflict=user_id,profile_id`,
       {
         method: "POST",
@@ -756,10 +869,10 @@ export async function getAppleWatchTokenMeta(
 ): Promise<AppleWatchTokenMeta> {
   const rawConfig = await ipc.getSyncConfig();
   const config = await ensureFreshSession(rawConfig);
-  const baseUrl = normalizeUrl(config.supabaseUrl);
+  const baseUrl = assertValidSupabaseUrl(config.supabaseUrl);
   const webhookUrl = `${baseUrl}/functions/v1/apple-health-import`;
 
-  const res = await fetch(
+  const res = await secureFetch(
     `${baseUrl}/rest/v1/ironlog_webhook_tokens?user_id=eq.${encodeURIComponent(
       config.userId!,
     )}&profile_id=eq.${encodeURIComponent(profileId)}&select=created_at,last_used_at,total_imports`,
@@ -799,13 +912,13 @@ export async function generateAppleWatchToken(
 ): Promise<{ token: string; webhookUrl: string }> {
   const rawConfig = await ipc.getSyncConfig();
   const config = await ensureFreshSession(rawConfig);
-  const baseUrl = normalizeUrl(config.supabaseUrl);
+  const baseUrl = assertValidSupabaseUrl(config.supabaseUrl);
   const webhookUrl = `${baseUrl}/functions/v1/apple-health-import`;
 
   const token = `ilaw_${generateRandomHexToken(24)}`;
   const tokenHash = await sha256HexBrowser(token);
 
-  const res = await fetch(
+  const res = await secureFetch(
     `${baseUrl}/rest/v1/ironlog_webhook_tokens?on_conflict=user_id,profile_id`,
     {
       method: "POST",
@@ -838,9 +951,9 @@ export async function generateAppleWatchToken(
 export async function revokeAppleWatchToken(profileId: string): Promise<void> {
   const rawConfig = await ipc.getSyncConfig();
   const config = await ensureFreshSession(rawConfig);
-  const baseUrl = normalizeUrl(config.supabaseUrl);
+  const baseUrl = assertValidSupabaseUrl(config.supabaseUrl);
 
-  const res = await fetch(
+  const res = await secureFetch(
     `${baseUrl}/rest/v1/ironlog_webhook_tokens?user_id=eq.${encodeURIComponent(
       config.userId!,
     )}&profile_id=eq.${encodeURIComponent(profileId)}`,
@@ -866,7 +979,7 @@ export async function sendTestAppleWatchWorkout(
 ): Promise<{ imported: number; title: string }> {
   const now = new Date();
   const started = new Date(now.getTime() - 28 * 60 * 1000);
-  const res = await fetch(webhookUrl, {
+  const res = await secureFetch(webhookUrl, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -890,7 +1003,7 @@ export async function sendTestAppleWatchWorkout(
     error?: string;
   };
   if (!res.ok || !data.ok) {
-    throw new Error(data.error || `Test sync failed (${res.status})`);
+    throw new Error(redactSecrets(data.error || `Test sync failed (${res.status})`));
   }
   return {
     imported: data.imported ?? 1,

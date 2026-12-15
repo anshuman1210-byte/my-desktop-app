@@ -278,8 +278,10 @@ pub fn routine_folder_upsert(
     name: String,
 ) -> AppResult<RoutineFolderDto> {
     let trimmed = name.trim().to_string();
-    if trimmed.is_empty() {
-        return Err(AppError::Validation("Folder name is required".to_string()));
+    if trimmed.is_empty() || trimmed.chars().count() > 80 {
+        return Err(AppError::Validation(
+            "Folder name must be between 1 and 80 characters".to_string(),
+        ));
     }
     let now = Utc::now().to_rfc3339();
 
@@ -335,8 +337,22 @@ pub fn routine_save(
     payload: SaveRoutinePayload,
 ) -> AppResult<RoutineDetailDto> {
     let name = payload.name.trim().to_string();
-    if name.is_empty() {
-        return Err(AppError::Validation("Routine name is required".to_string()));
+    if name.is_empty() || name.chars().count() > 100 {
+        return Err(AppError::Validation(
+            "Routine name must be between 1 and 100 characters".to_string(),
+        ));
+    }
+    if let Some(ref notes) = payload.notes {
+        if notes.chars().count() > 2000 {
+            return Err(AppError::Validation(
+                "Routine notes cannot exceed 2000 characters".to_string(),
+            ));
+        }
+    }
+    if payload.exercises.len() > 100 {
+        return Err(AppError::Validation(
+            "Routine cannot contain more than 100 exercises".to_string(),
+        ));
     }
     let now = Utc::now().to_rfc3339();
     let routine_id = payload.id.unwrap_or_else(|| Uuid::now_v7().to_string());

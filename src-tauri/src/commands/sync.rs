@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -76,17 +76,71 @@ fn max_ts<'a>(a: Option<&'a str>, b: Option<&'a str>) -> Option<&'a str> {
     }
 }
 
+const MAX_REMOTE_SYNC_ENTITIES: usize = 20_000;
+
+/// Strict allowlist for synced progress-photo relative paths:
+/// `<stem>.<ext>` or `thumbs/<stem>.<ext>` where `<stem>` is 1..=64 ASCII `[A-Za-z0-9_-]`
+/// and `<ext>` is one of `jpg`, `jpeg`, `png`, `webp`.
 fn validate_photo_rel_path(rel: &str) -> AppResult<()> {
     let trimmed = rel.trim();
-    if trimmed.is_empty()
-        || trimmed.starts_with('/')
-        || trimmed.starts_with('\\')
-        || trimmed.contains("..")
-        || trimmed.contains('\\')
-    {
+    if trimmed.is_empty() || trimmed != rel {
         return Err(AppError::Validation("Invalid photo relative path".to_string()));
     }
+    let filename = trimmed.strip_prefix("thumbs/").unwrap_or(trimmed);
+    if filename.contains('/') || filename.contains('\\') || filename.contains("..") {
+        return Err(AppError::Validation("Invalid photo relative path".to_string()));
+    }
+    let (stem, ext) = filename
+        .rsplit_once('.')
+        .ok_or_else(|| AppError::Validation("Photo path missing valid image extension".to_string()))?;
+    if stem.is_empty()
+        || stem.len() > 64
+        || !stem
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err(AppError::Validation("Invalid photo filename characters".to_string()));
+    }
+    if !matches!(ext, "jpg" | "jpeg" | "png" | "webp") {
+        return Err(AppError::Validation("Unsupported photo file extension".to_string()));
+    }
     Ok(())
+}
+
+/// Resolves a validated relative photo path inside `root`, rejecting symlinks and
+/// verifying canonical parent containment inside `root`.
+pub(crate) fn resolve_safe_photo_path(root: &Path, rel: &str) -> AppResult<PathBuf> {
+    validate_photo_rel_path(rel)?;
+    fs::create_dir_all(root)?;
+    let canonical_root = fs::canonicalize(root)?;
+    let candidate = root.join(rel);
+
+    if let Some(parent) = candidate.parent() {
+        fs::create_dir_all(parent)?;
+        if let Ok(parent_meta) = fs::symlink_metadata(parent) {
+            if parent_meta.file_type().is_symlink() {
+                return Err(AppError::Validation(
+                    "Refusing to access photos through a symbolic link directory".to_string(),
+                ));
+            }
+        }
+        let canonical_parent = fs::canonicalize(parent)?;
+        if !canonical_parent.starts_with(&canonical_root) {
+            return Err(AppError::Validation(
+                "Photo path escapes the photos directory".to_string(),
+            ));
+        }
+    }
+
+    if let Ok(meta) = fs::symlink_metadata(&candidate) {
+        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            return Err(AppError::Validation(
+                "Refusing to read or write photo through a symbolic link".to_string(),
+            ));
+        }
+    }
+
+    Ok(candidate)
 }
 
 // ============================================================
@@ -1445,6 +1499,11 @@ pub fn sync_apply_remote(
     settings_store: State<'_, SettingsStore>,
     payload: ApplyRemoteSyncPayload,
 ) -> AppResult<ApplyRemoteSyncResult> {
+    if payload.remote_entities.len() > MAX_REMOTE_SYNC_ENTITIES {
+        return Err(AppError::Validation(format!(
+            "Remote sync batch exceeds maximum allowed entities ({MAX_REMOTE_SYNC_ENTITIES})"
+        )));
+    }
     let root = photos_dir(&app)?;
     let (applied_upserts, applied_deletes, skipped_older, missing_photo_ids, deleted_photo_paths) =
         db.with_conn(|conn| {
@@ -1584,11 +1643,11 @@ pub fn sync_read_photo_bytes(
         .map_err(|_| AppError::NotFound(format!("Photo {photo_id} not found")))
     })?;
 
-    validate_photo_rel_path(&rel_path)?;
-    validate_photo_rel_path(&thumb_rel_path)?;
+    let full_path = resolve_safe_photo_path(&root, &rel_path)?;
+    let thumb_path = resolve_safe_photo_path(&root, &thumb_rel_path)?;
 
-    let full_base64 = fs::read(root.join(&rel_path)).ok().map(|b| encode_base64(&b));
-    let thumb_base64 = fs::read(root.join(&thumb_rel_path))
+    let full_base64 = fs::read(&full_path).ok().map(|b| encode_base64(&b));
+    let thumb_base64 = fs::read(&thumb_path)
         .ok()
         .map(|b| encode_base64(&b));
     let mime_type = mime_for_rel_path(&rel_path, &sha256).to_string();
@@ -1609,10 +1668,9 @@ pub fn sync_write_photo_bytes(
     db: State<'_, Database>,
     payload: WritePhotoBytesPayload,
 ) -> AppResult<()> {
-    validate_photo_rel_path(&payload.rel_path)?;
-    validate_photo_rel_path(&payload.thumb_rel_path)?;
     let root = photos_dir(&app)?;
-    fs::create_dir_all(root.join("thumbs"))?;
+    let full_dest = resolve_safe_photo_path(&root, &payload.rel_path)?;
+    let thumb_dest = resolve_safe_photo_path(&root, &payload.thumb_rel_path)?;
 
     let expected_sha256: Option<String> = db.with_conn(|conn| {
         conn.query_row(
@@ -1641,13 +1699,15 @@ pub fn sync_write_photo_bytes(
                 }
             }
         }
-        fs::write(root.join(&payload.rel_path), &bytes)?;
+        fs::write(&full_dest, &bytes)?;
+        crate::io::restrict_file_permissions(&full_dest);
     }
     if let Some(thumb_b64) = payload.thumb_base64 {
         let bytes = decode_base64(&thumb_b64)
             .ok_or_else(|| AppError::Validation("Invalid thumbnail photo base64".to_string()))?;
         detect_and_validate_image_bytes(&bytes, MAX_THUMB_BYTES)?;
-        fs::write(root.join(&payload.thumb_rel_path), &bytes)?;
+        fs::write(&thumb_dest, &bytes)?;
+        crate::io::restrict_file_permissions(&thumb_dest);
     }
     Ok(())
 }
@@ -1661,6 +1721,35 @@ fn _unused_map() -> HashMap<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn photo_rel_path_allowlist_and_symlink_guard() {
+        assert!(validate_photo_rel_path("photo-123_abc.jpg").is_ok());
+        assert!(validate_photo_rel_path("thumbs/photo-123_abc.webp").is_ok());
+        assert!(validate_photo_rel_path("../escape.jpg").is_err());
+        assert!(validate_photo_rel_path("nested/dir/photo.jpg").is_err());
+        assert!(validate_photo_rel_path(".hidden.jpg").is_err());
+        assert!(validate_photo_rel_path("photo.exe").is_err());
+        assert!(validate_photo_rel_path("photo.jpg.sh").is_err());
+        assert!(validate_photo_rel_path(" photo.jpg").is_err());
+
+        let temp_dir =
+            std::env::temp_dir().join(format!("ironlog-photo-sec-{}", uuid::Uuid::now_v7()));
+        fs::create_dir_all(&temp_dir).unwrap();
+        assert!(resolve_safe_photo_path(&temp_dir, "valid_1.jpg").is_ok());
+        assert!(resolve_safe_photo_path(&temp_dir, "thumbs/valid_1.png").is_ok());
+
+        #[cfg(unix)]
+        {
+            let target = temp_dir.join("real.jpg");
+            fs::write(&target, b"real").unwrap();
+            let link = temp_dir.join("linked.jpg");
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            assert!(resolve_safe_photo_path(&temp_dir, "linked.jpg").is_err());
+        }
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
 
     fn sample_profile() -> UserProfile {
         UserProfile {

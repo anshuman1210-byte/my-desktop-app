@@ -202,8 +202,44 @@ pub fn exercise_create_custom(
     payload: CreateCustomExercisePayload,
 ) -> AppResult<ExerciseDto> {
     let name = payload.name.trim().to_string();
-    if name.is_empty() {
-        return Err(AppError::Validation("Exercise name is required".to_string()));
+    if name.is_empty() || name.chars().count() > 100 {
+        return Err(AppError::Validation(
+            "Exercise name must be between 1 and 100 characters".to_string(),
+        ));
+    }
+    if !matches!(
+        payload.equipment.as_str(),
+        "barbell"
+            | "dumbbell"
+            | "machine"
+            | "cable"
+            | "bodyweight"
+            | "kettlebell"
+            | "band"
+            | "smith_machine"
+            | "ez_bar"
+            | "trap_bar"
+            | "other"
+    ) {
+        return Err(AppError::Validation("Invalid equipment type".to_string()));
+    }
+    if !matches!(
+        payload.exercise_type.as_str(),
+        "weight_reps"
+            | "bodyweight_reps"
+            | "bodyweight_weighted"
+            | "bodyweight_assisted"
+            | "duration"
+            | "distance_duration"
+    ) {
+        return Err(AppError::Validation("Invalid exercise type".to_string()));
+    }
+    if let Some(rest) = payload.default_rest_sec {
+        if !(5..=3600).contains(&rest) {
+            return Err(AppError::Validation(
+                "Default rest time must be between 5 and 3600 seconds".to_string(),
+            ));
+        }
     }
     if payload.primary_muscles.is_empty() {
         return Err(AppError::Validation(
@@ -225,6 +261,13 @@ pub fn exercise_create_custom(
         let t = s.trim().to_string();
         if t.is_empty() { None } else { Some(t) }
     });
+    if let Some(ref instr) = cleaned_instructions {
+        if instr.chars().count() > 4000 {
+            return Err(AppError::Validation(
+                "Exercise instructions cannot exceed 4000 characters".to_string(),
+            ));
+        }
+    }
 
     let id = Uuid::now_v7().to_string();
     let now = Utc::now().to_rfc3339();

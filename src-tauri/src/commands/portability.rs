@@ -15,7 +15,10 @@ use crate::domain::pr_engine::{
     resolve_effective_weight_kg, round2,
 };
 use crate::error::{AppError, AppResult};
-use crate::io::crypto::{constant_time_eq, sha256_hex};
+use crate::io::crypto::{
+    constant_time_eq, decrypt_backup_json, encrypt_backup_json, is_encrypted_backup_json,
+    sha256_hex,
+};
 use crate::io::settings::{AppSettings, SettingsStore};
 
 #[derive(Debug, Clone, Serialize)]
@@ -355,6 +358,7 @@ pub fn export_full_json(
     app: AppHandle,
     db: State<'_, Database>,
     settings_store: State<'_, SettingsStore>,
+    passphrase: Option<String>,
 ) -> AppResult<ExportJsonResult> {
     let settings = settings_store.get()?;
     let now_iso = Utc::now().to_rfc3339();
@@ -613,11 +617,22 @@ pub fn export_full_json(
         Ok(archive)
     })?;
 
-    let json_content = serde_json::to_string_pretty(&archive)?;
+    let plain_json = serde_json::to_string_pretty(&archive)?;
+    let trimmed_pass = passphrase
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let (json_content, file_prefix) = if let Some(pass) = trimmed_pass {
+        (encrypt_backup_json(&plain_json, pass)?, "export-encrypted")
+    } else {
+        (plain_json, "export")
+    };
+
     let dir = backups_dir(&app)?;
     let stamp = Utc::now().format("%Y-%m-%d-%H%M%S").to_string();
-    let dest = dir.join(format!("export-{stamp}.json"));
+    let dest = dir.join(format!("{file_prefix}-{stamp}.json"));
     fs::write(&dest, &json_content)?;
+    crate::io::restrict_file_permissions(&dest);
 
     Ok(ExportJsonResult {
         saved_path: dest.to_string_lossy().to_string(),
@@ -786,6 +801,7 @@ pub fn export_workouts_csv(
     let stamp = Utc::now().format("%Y-%m-%d-%H%M%S").to_string();
     let dest = dir.join(format!("workouts-{stamp}.csv"));
     fs::write(&dest, &csv_content)?;
+    crate::io::restrict_file_permissions(&dest);
 
     Ok(ExportCsvResult {
         saved_path: dest.to_string_lossy().to_string(),
@@ -800,9 +816,21 @@ pub fn import_full_json(
     app: AppHandle,
     db: State<'_, Database>,
     json_content: String,
+    passphrase: Option<String>,
 ) -> AppResult<ImportSummaryDto> {
+    if json_content.len() > MAX_IMPORT_BYTES {
+        return Err(AppError::Validation(
+            "JSON backup exceeds maximum allowed size (25 MB)".to_string(),
+        ));
+    }
+    let resolved_json = if is_encrypted_backup_json(&json_content) {
+        let pass = passphrase.as_deref().map(str::trim).unwrap_or("");
+        decrypt_backup_json(&json_content, pass)?
+    } else {
+        json_content
+    };
     let _ = create_safety_snapshot(&app, &db, "pre-import-json");
-    db.with_conn(|conn| import_full_json_into_conn(conn, &json_content))
+    db.with_conn(|conn| import_full_json_into_conn(conn, &resolved_json))
 }
 
 fn import_full_json_into_conn(

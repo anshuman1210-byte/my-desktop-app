@@ -2,7 +2,9 @@ import { QueryClient } from "@tanstack/react-query";
 import { create } from "zustand";
 import { CloudSyncConfig, ipc } from "../lib/ipc";
 import {
+  clearSyncLocalCache,
   runProfileSync,
+  SessionRevokedError,
   signInSupabase,
   signOutSupabase,
   signUpSupabase,
@@ -36,7 +38,10 @@ interface SyncStoreState {
     password: string,
     queryClient: QueryClient,
   ) => Promise<{ needsEmailConfirmation: boolean }>;
-  signOut: () => Promise<void>;
+  signOut: (opts?: {
+    scope?: "local" | "global";
+    revokeWatchTokenProfileId?: string | null;
+  }) => Promise<void>;
   syncNow: (queryClient: QueryClient, opts?: { silent?: boolean }) => Promise<void>;
   fullResync: (queryClient: QueryClient) => Promise<void>;
   syncInBackground: (queryClient: QueryClient, minIntervalMs?: number) => Promise<void>;
@@ -114,12 +119,19 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
     return { needsEmailConfirmation };
   },
 
-  signOut: async () => {
+  signOut: async (opts) => {
+    if (debounceTimer !== null) {
+      window.clearTimeout(debounceTimer);
+      debounceTimer = null;
+    }
     const current = get().config ?? (await ipc.getSyncConfig());
-    const cleared = await signOutSupabase(current);
+    const cleared = await signOutSupabase(current, opts);
+    clearSyncLocalCache();
     set({
       config: cleared,
       status: "idle",
+      hasPendingChanges: false,
+      lastSyncedAt: null,
       lastSummary: null,
       lastError: null,
     });
@@ -166,10 +178,21 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
         }
       } catch (err) {
         const msg = extractErrorMessage(err, "Cloud sync failed");
-        set({
-          status: "error",
-          lastError: msg,
-        });
+        if (err instanceof SessionRevokedError) {
+          const cleared = await ipc.getSyncConfig().catch(() => null);
+          set({
+            config: cleared ?? get().config,
+            status: "idle",
+            hasPendingChanges: false,
+            lastSummary: null,
+            lastError: msg,
+          });
+        } else {
+          set({
+            status: "error",
+            lastError: msg,
+          });
+        }
         if (!opts?.silent) {
           throw err;
         }

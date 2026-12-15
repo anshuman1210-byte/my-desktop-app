@@ -1,11 +1,21 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 
-const CORS_HEADERS: Record<string, string> = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers":
-    "authorization, x-client-info, apikey, content-type, x-ironlog-token",
-  "Access-Control-Allow-Methods": "POST, OPTIONS",
+const ALLOWED_CORS_ORIGINS = new Set([
+  "tauri://localhost",
+  "https://tauri.localhost",
+  "http://tauri.localhost",
+  "http://localhost:1420",
+  "http://127.0.0.1:1420",
+]);
+
+const SECURITY_HEADERS: Record<string, string> = {
   "Content-Type": "application/json",
+  "Cache-Control": "no-store",
+  "X-Content-Type-Options": "nosniff",
+  "X-Frame-Options": "DENY",
+  "Referrer-Policy": "no-referrer",
+  "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'",
+  Vary: "Origin",
 };
 
 // Hardening constants
@@ -14,6 +24,9 @@ const MAX_WORKOUTS_PER_REQUEST = 50;
 const MAX_TOKEN_LENGTH = 128;
 const RATE_LIMIT_MAX_REQUESTS = 30;
 const RATE_LIMIT_WINDOW_SECONDS = 600; // 10 minutes
+const PRE_AUTH_FAIL_MAX = 15;
+const PRE_AUTH_WINDOW_MS = 10 * 60 * 1000; // 10 minutes
+const PRE_AUTH_MAX_TRACKED_IPS = 2_000;
 
 // Physiological & text bounds
 const MIN_DURATION_SECONDS = 30;
@@ -27,6 +40,8 @@ const MAX_PAST_AGE_MS = 10 * 365 * 24 * 60 * 60 * 1000; // 10 years
 
 // Per-isolate fallback rate limiter (used only if durable Postgres RPC is unavailable)
 const fallbackRateWindows = new Map<string, number[]>();
+// Per-isolate pre-auth invalid-token limiter keyed by client IP (prevents unauth DB flood)
+const preAuthFailWindows = new Map<string, number[]>();
 
 interface IncomingWorkout {
   activity?: string;
@@ -64,18 +79,79 @@ interface QuotaResult {
   retryAfterSeconds: number;
 }
 
+function buildResponseHeaders(
+  req: Request,
+  extraHeaders?: Record<string, string>,
+): Record<string, string> {
+  const headers: Record<string, string> = { ...SECURITY_HEADERS };
+  const origin = req.headers.get("origin")?.trim() ?? "";
+  if (origin && ALLOWED_CORS_ORIGINS.has(origin)) {
+    headers["Access-Control-Allow-Origin"] = origin;
+    headers["Access-Control-Allow-Headers"] =
+      "authorization, x-client-info, apikey, content-type, x-ironlog-token";
+    headers["Access-Control-Allow-Methods"] = "POST, OPTIONS";
+  }
+  if (extraHeaders) {
+    Object.assign(headers, extraHeaders);
+  }
+  return headers;
+}
+
 function jsonResponse(
+  req: Request,
   body: Record<string, unknown>,
   status: number,
   extraHeaders?: Record<string, string>,
 ): Response {
   return new Response(JSON.stringify(body), {
     status,
-    headers: {
-      ...CORS_HEADERS,
-      ...(extraHeaders ?? {}),
-    },
+    headers: buildResponseHeaders(req, extraHeaders),
   });
+}
+
+function getClientIp(req: Request): string {
+  const forwarded = req.headers.get("x-forwarded-for");
+  if (forwarded) {
+    const first = forwarded.split(",")[0]?.trim();
+    if (first) return first.slice(0, 64);
+  }
+  const realIp =
+    req.headers.get("cf-connecting-ip") ?? req.headers.get("x-real-ip") ?? "";
+  return realIp.trim().slice(0, 64) || "unknown";
+}
+
+function checkPreAuthBlocked(ip: string): number {
+  const nowMs = Date.now();
+  const cutoff = nowMs - PRE_AUTH_WINDOW_MS;
+  const recent = (preAuthFailWindows.get(ip) ?? []).filter((ts) => ts > cutoff);
+  if (recent.length === 0) {
+    preAuthFailWindows.delete(ip);
+    return 0;
+  }
+  preAuthFailWindows.set(ip, recent);
+  if (recent.length >= PRE_AUTH_FAIL_MAX) {
+    const oldest = recent[0] ?? nowMs;
+    return Math.max(1, Math.ceil((oldest + PRE_AUTH_WINDOW_MS - nowMs) / 1000));
+  }
+  return 0;
+}
+
+function recordPreAuthFailure(ip: string): void {
+  const nowMs = Date.now();
+  const cutoff = nowMs - PRE_AUTH_WINDOW_MS;
+  if (preAuthFailWindows.size >= PRE_AUTH_MAX_TRACKED_IPS && !preAuthFailWindows.has(ip)) {
+    // Evict oldest entry to keep memory strictly bounded under IP-spoofing floods
+    const oldestKey = preAuthFailWindows.keys().next().value;
+    if (oldestKey) preAuthFailWindows.delete(oldestKey);
+  }
+  const recent = (preAuthFailWindows.get(ip) ?? []).filter((ts) => ts > cutoff);
+  recent.push(nowMs);
+  preAuthFailWindows.set(ip, recent);
+}
+
+function isPlausibleTokenSyntax(token: string): boolean {
+  if (token.length < 16 || token.length > MAX_TOKEN_LENGTH) return false;
+  return /^[A-Za-z0-9_-]+$/.test(token);
 }
 
 async function sha256Hex(input: string): Promise<string> {
@@ -361,16 +437,31 @@ function formatPace(durationSeconds: number, distanceMeters: number): string | n
 
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") {
-    return new Response("ok", { headers: CORS_HEADERS });
+    return new Response(null, { status: 204, headers: buildResponseHeaders(req) });
   }
   if (req.method !== "POST") {
-    return jsonResponse({ error: "Method not allowed. Use POST." }, 405);
+    return jsonResponse(req, { error: "Method not allowed. Use POST." }, 405);
   }
 
   const supabaseUrl = Deno.env.get("SUPABASE_URL");
   const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
   if (!supabaseUrl || !serviceKey) {
-    return jsonResponse({ error: "Server configuration missing Supabase env vars" }, 500);
+    return jsonResponse(req, { error: "Server configuration missing Supabase env vars" }, 500);
+  }
+
+  // Block IPs currently throttled for repeated invalid webhook token attempts
+  const clientIp = getClientIp(req);
+  const blockedRetryAfter = checkPreAuthBlocked(clientIp);
+  if (blockedRetryAfter > 0) {
+    return jsonResponse(
+      req,
+      {
+        error: `Too many invalid authentication attempts. Try again in ${blockedRetryAfter}s.`,
+        retryAfterSeconds: blockedRetryAfter,
+      },
+      429,
+      { "Retry-After": String(blockedRetryAfter) },
+    );
   }
 
   // Reject obviously oversized bodies early via Content-Length
@@ -379,6 +470,7 @@ Deno.serve(async (req: Request) => {
     const declaredBytes = Number(contentLengthHeader);
     if (Number.isFinite(declaredBytes) && declaredBytes > MAX_BODY_BYTES) {
       return jsonResponse(
+        req,
         { error: `Payload too large (max ${MAX_BODY_BYTES / 1024} KB).` },
         413,
       );
@@ -390,8 +482,10 @@ Deno.serve(async (req: Request) => {
     req.headers.get("authorization")?.replace(/^Bearer\s+/i, "") ??
     "";
   const token = rawHeaderToken.trim();
-  if (!token || token.length < 16 || token.length > MAX_TOKEN_LENGTH) {
+  if (!isPlausibleTokenSyntax(token)) {
+    recordPreAuthFailure(clientIp);
     return jsonResponse(
+      req,
       {
         error:
           "Missing or invalid X-IronLog-Token header. Generate one in IronLog Settings -> Cloud Sync.",
@@ -413,7 +507,7 @@ Deno.serve(async (req: Request) => {
     { headers: adminHeaders },
   );
   if (!tokenRes.ok) {
-    return jsonResponse({ error: "Failed to verify webhook token" }, 500);
+    return jsonResponse(req, { error: "Failed to verify webhook token" }, 500);
   }
   const tokenRows = (await tokenRes.json()) as {
     id: string;
@@ -422,13 +516,15 @@ Deno.serve(async (req: Request) => {
   }[];
   const owner = tokenRows[0];
   if (!owner) {
-    return jsonResponse({ error: "Invalid or revoked Apple Watch sync token" }, 401);
+    recordPreAuthFailure(clientIp);
+    return jsonResponse(req, { error: "Invalid or revoked Apple Watch sync token" }, 401);
   }
 
   // Enforce per-token sliding-window rate limit (30 req / 10 min)
   const quota = await consumeWebhookQuota(supabaseUrl, adminHeaders, owner.id);
   if (!quota.allowed) {
     return jsonResponse(
+      req,
       {
         error: `Rate limit exceeded. Try again in ${quota.retryAfterSeconds}s.`,
         retryAfterSeconds: quota.retryAfterSeconds,
@@ -447,10 +543,11 @@ Deno.serve(async (req: Request) => {
   try {
     rawText = await req.text();
   } catch {
-    return jsonResponse({ error: "Failed to read request body" }, 400);
+    return jsonResponse(req, { error: "Failed to read request body" }, 400);
   }
   if (new TextEncoder().encode(rawText).byteLength > MAX_BODY_BYTES) {
     return jsonResponse(
+      req,
       { error: `Payload too large (max ${MAX_BODY_BYTES / 1024} KB).` },
       413,
     );
@@ -460,10 +557,10 @@ Deno.serve(async (req: Request) => {
   try {
     parsedBody = JSON.parse(rawText);
   } catch {
-    return jsonResponse({ error: "Invalid JSON body" }, 400);
+    return jsonResponse(req, { error: "Invalid JSON body" }, 400);
   }
   if (!parsedBody || typeof parsedBody !== "object" || Array.isArray(parsedBody)) {
-    return jsonResponse({ error: "JSON body must be an object" }, 400);
+    return jsonResponse(req, { error: "JSON body must be an object" }, 400);
   }
   const body = parsedBody as Record<string, unknown>;
 
@@ -483,6 +580,7 @@ Deno.serve(async (req: Request) => {
 
   if (rawWorkouts.length === 0) {
     return jsonResponse(
+      req,
       { ok: true, imported: 0, workouts: [] },
       200,
       {
@@ -494,6 +592,7 @@ Deno.serve(async (req: Request) => {
 
   if (rawWorkouts.length > MAX_WORKOUTS_PER_REQUEST) {
     return jsonResponse(
+      req,
       {
         error: `Too many workouts in a single request (received ${rawWorkouts.length}, max ${MAX_WORKOUTS_PER_REQUEST}).`,
       },
@@ -657,6 +756,7 @@ Deno.serve(async (req: Request) => {
 
   if (entitiesToUpsert.length === 0) {
     return jsonResponse(
+      req,
       { ok: true, imported: 0, workouts: [] },
       200,
       {
@@ -681,7 +781,7 @@ Deno.serve(async (req: Request) => {
   if (!upsertRes.ok) {
     const errText = await upsertRes.text().catch(() => "");
     console.error("apple-health-import upsert failed:", upsertRes.status, errText);
-    return jsonResponse({ error: "Failed to save synced workout" }, 500);
+    return jsonResponse(req, { error: "Failed to save synced workout" }, 500);
   }
 
   // Record atomic import audit (best effort, falls back to PATCH last_used_at)
@@ -706,6 +806,7 @@ Deno.serve(async (req: Request) => {
   }
 
   return jsonResponse(
+    req,
     {
       ok: true,
       imported: importedSummary.length,

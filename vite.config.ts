@@ -11,6 +11,9 @@ export default defineConfig(() => ({
 
   // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`
   clearScreen: false,
+  build: {
+    sourcemap: false,
+  },
   server: {
     port: 1420,
     strictPort: true,
