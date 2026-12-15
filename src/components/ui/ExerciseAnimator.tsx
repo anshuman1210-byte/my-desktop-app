@@ -1,6 +1,18 @@
 import { useEffect, useRef, useState } from "react";
-import { Pause, Play, RotateCcw } from "lucide-react";
+import { ChevronLeft, ChevronRight, Pause, Play, RotateCcw } from "lucide-react";
 import { renderExerciseFrame } from "../../lib/exerciseRigs";
+
+function prefersReducedMotion(): boolean {
+  try {
+    return (
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    );
+  } catch {
+    return false;
+  }
+}
 
 const SPEEDS = [0.5, 1, 1.5] as const;
 
@@ -20,12 +32,19 @@ function phaseInfoFor(t: number): { label: string; colorCls: string } {
 
 export function ExerciseAnimator({ exerciseId }: { exerciseId: string }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const [paused, setPaused] = useState(false);
+  const [paused, setPaused] = useState(() => prefersReducedMotion());
   const [speed, setSpeed] = useState<(typeof SPEEDS)[number]>(1);
   const [progress, setProgress] = useState(0);
   const progressRef = useRef(0);
-  const pausedRef = useRef(false);
+  const pausedRef = useRef(paused);
   const speedRef = useRef<number>(1);
+
+  const stepFrame = (delta: number) => {
+    const next = (((progressRef.current + delta) % 1) + 1) % 1;
+    progressRef.current = next;
+    setProgress(next);
+    setPaused(true);
+  };
 
   useEffect(() => {
     pausedRef.current = paused;
@@ -38,8 +57,29 @@ export function ExerciseAnimator({ exerciseId }: { exerciseId: string }) {
   useEffect(() => {
     progressRef.current = 0;
     setProgress(0);
-    setPaused(false);
+    setPaused(prefersReducedMotion());
   }, [exerciseId]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target;
+      if (
+        target instanceof HTMLElement &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (e.code === "Space") {
+        e.preventDefault();
+        setPaused((p) => !p);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -126,11 +166,30 @@ export function ExerciseAnimator({ exerciseId }: { exerciseId: string }) {
           </button>
           <button
             type="button"
+            onClick={() => stepFrame(-0.05)}
+            title="Step backward 5%"
+            aria-label="Step backward 5 percent"
+            className="rounded-lg border border-slate-700/80 p-1.5 text-slate-300 hover:bg-slate-800"
+          >
+            <ChevronLeft className="h-3 w-3" />
+          </button>
+          <button
+            type="button"
+            onClick={() => stepFrame(0.05)}
+            title="Step forward 5%"
+            aria-label="Step forward 5 percent"
+            className="rounded-lg border border-slate-700/80 p-1.5 text-slate-300 hover:bg-slate-800"
+          >
+            <ChevronRight className="h-3 w-3" />
+          </button>
+          <button
+            type="button"
             onClick={() => {
               progressRef.current = 0;
               setProgress(0);
             }}
             title="Restart rep"
+            aria-label="Restart rep"
             className="rounded-lg border border-slate-700/80 p-1.5 text-slate-300 hover:bg-slate-800"
           >
             <RotateCcw className="h-3 w-3" />
