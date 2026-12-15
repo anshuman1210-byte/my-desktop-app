@@ -1,14 +1,16 @@
 import { useEffect, useMemo, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Activity, Dumbbell, Info, Pin, Play, X } from "lucide-react";
+import { Activity, Dumbbell, History, Info, Pin, Play, X } from "lucide-react";
 import { getExerciseGuide } from "../../lib/exerciseGuides";
 import { getExerciseThumbDataUrl, hasExerciseRig } from "../../lib/exerciseRigs";
-import { MuscleVolume } from "../../lib/ipc";
+import { ExerciseType, MuscleVolume } from "../../lib/ipc";
 import { formatEquipment, formatExerciseType } from "../../lib/units";
 import { useSettingsStore } from "../../stores/useSettingsStore";
 import { useSyncStore } from "../../stores/useSyncStore";
+import { toast } from "../../stores/useToastStore";
 import { MuscleHeatmapSvg } from "../../features/analytics/MuscleHeatmapSvg";
 import { ExerciseAnimator } from "./ExerciseAnimator";
+import { ExerciseHistoryModal } from "./ExerciseHistoryModal";
 
 export interface ExerciseFormTarget {
   id: string;
@@ -84,6 +86,7 @@ export function ExerciseFormModal({
   const currentPinned = settings?.pinnedExerciseNotes?.[exercise.id] ?? "";
   const [pinnedDraft, setPinnedDraft] = useState(currentPinned);
   const [pinnedSaved, setPinnedSaved] = useState(false);
+  const [showHistory, setShowHistory] = useState(false);
 
   useEffect(() => {
     setPinnedDraft(currentPinned);
@@ -101,6 +104,7 @@ export function ExerciseFormModal({
     await saveSettings({ ...settings, pinnedExerciseNotes: nextMap });
     useSyncStore.getState().scheduleSync(queryClient);
     setPinnedSaved(true);
+    toast.success(trimmed ? "Pinned cue saved" : "Pinned cue cleared");
     window.setTimeout(() => setPinnedSaved(false), 1800);
   };
 
@@ -119,14 +123,14 @@ export function ExerciseFormModal({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+      if (e.key === "Escape" && !showHistory) {
         e.preventDefault();
         onClose();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, [onClose, showHistory]);
 
   const labelMuscle = (id: string) =>
     muscleNameMap?.get(id) ??
@@ -171,6 +175,9 @@ export function ExerciseFormModal({
       onClick={onClose}
     >
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={exercise.name}
         className="flex max-h-[90dvh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-[#131822]"
         onClick={(e) => e.stopPropagation()}
       >
@@ -196,12 +203,25 @@ export function ExerciseFormModal({
               )}
             </div>
           </div>
-          <button
-            onClick={onClose}
-            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
-          >
-            <X className="h-5 w-5" />
-          </button>
+          <div className="flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              onClick={() => setShowHistory(true)}
+              title="View past sessions & rep-max table"
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-600 transition hover:border-emerald-500/60 hover:text-emerald-600 dark:border-slate-700 dark:text-slate-300 dark:hover:text-emerald-400"
+            >
+              <History className="h-3.5 w-3.5" />
+              History
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close form guide"
+              className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+            >
+              <X className="h-5 w-5" />
+            </button>
+          </div>
         </div>
 
         {/* Scrollable Modal Body */}
@@ -358,6 +378,19 @@ export function ExerciseFormModal({
           </div>
         </div>
       </div>
+
+      {showHistory && (
+        <ExerciseHistoryModal
+          target={{
+            exerciseId: exercise.id,
+            exerciseName: exercise.name,
+            exerciseType: (exercise.exerciseType as ExerciseType) || "weight_reps",
+            unit: settings?.units.weight ?? "kg",
+          }}
+          distanceUnit={settings?.units.distance ?? "km"}
+          onClose={() => setShowHistory(false)}
+        />
+      )}
     </div>
   );
 }
