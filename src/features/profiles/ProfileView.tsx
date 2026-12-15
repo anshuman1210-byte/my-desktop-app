@@ -6,6 +6,7 @@ import {
   Flame,
   Plus,
   Save,
+  Sparkles,
   Trash2,
   Trophy,
   UserPlus,
@@ -17,7 +18,9 @@ import { formatVolume, initialsFor } from "../../lib/units";
 import { useSettingsStore } from "../../stores/useSettingsStore";
 import { useSyncStore } from "../../stores/useSyncStore";
 import { useTimerStore } from "../../stores/useTimerStore";
+import { toast } from "../../stores/useToastStore";
 import { ConfirmDialog } from "../../components/ui/ConfirmDialog";
+import { ViewSkeleton } from "../../components/ui/ViewSkeleton";
 
 const AVATAR_COLORS = [
   "#2563EB",
@@ -53,6 +56,7 @@ export function ProfileView() {
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [savedBanner, setSavedBanner] = useState(false);
   const [deletingProfile, setDeletingProfile] = useState<UserProfile | null>(null);
+  const [badgeFilter, setBadgeFilter] = useState<"all" | "earned" | "progress">("all");
 
   const profilesQuery = useQuery({
     queryKey: ["profiles"],
@@ -99,24 +103,33 @@ export function ProfileView() {
       setSavedBanner(true);
       window.setTimeout(() => setSavedBanner(false), 2000);
       void useSyncStore.getState().syncInBackground(queryClient);
+      toast.success("Athlete profile updated");
     },
   });
 
   const switchMut = useMutation({
     mutationFn: (profileId: string) => ipc.switchProfile(profileId),
-    onSuccess: (res) => handleProfileSwitched(res.settings),
+    onSuccess: (res) => {
+      handleProfileSwitched(res.settings);
+      const next = res.registry.profiles.find((p) => p.id === res.registry.activeProfileId);
+      if (next) {
+        toast.info(`Switched to ${next.name}`, "Profile data loaded");
+      }
+    },
   });
 
   const deleteMut = useMutation({
     mutationFn: (profileId: string) => ipc.deleteProfile(profileId),
     onSuccess: (res) => {
+      const removedName = deletingProfile?.name;
       setDeletingProfile(null);
       handleProfileSwitched(res.settings);
+      toast.info(removedName ? `Deleted profile "${removedName}"` : "Profile deleted");
     },
   });
 
   if (!registry || !activeProfile || !draft) {
-    return <div className="text-sm text-slate-400">Loading athlete profile...</div>;
+    return <ViewSkeleton />;
   }
 
   const stats = statsQuery.data;
@@ -215,7 +228,15 @@ export function ProfileView() {
           const totalPrs = stats?.totalPrs ?? 0;
           const streakWeeks = overviewQuery.data?.currentStreakWeeks ?? 0;
 
-          const milestones = [
+          const milestones: {
+            id: string;
+            title: string;
+            subtitle: string;
+            current: number;
+            target: number;
+            icon: string;
+            kind: "workouts" | "volume" | "prs" | "streak";
+          }[] = [
             {
               id: "wk-1",
               title: "First Session",
@@ -223,6 +244,7 @@ export function ProfileView() {
               current: totalWorkouts,
               target: 1,
               icon: "🔥",
+              kind: "workouts",
             },
             {
               id: "wk-10",
@@ -231,6 +253,7 @@ export function ProfileView() {
               current: totalWorkouts,
               target: 10,
               icon: "💪",
+              kind: "workouts",
             },
             {
               id: "wk-25",
@@ -239,6 +262,7 @@ export function ProfileView() {
               current: totalWorkouts,
               target: 25,
               icon: "🏋️",
+              kind: "workouts",
             },
             {
               id: "wk-50",
@@ -247,6 +271,7 @@ export function ProfileView() {
               current: totalWorkouts,
               target: 50,
               icon: "⚡",
+              kind: "workouts",
             },
             {
               id: "wk-100",
@@ -255,30 +280,34 @@ export function ProfileView() {
               current: totalWorkouts,
               target: 100,
               icon: "👑",
+              kind: "workouts",
             },
             {
               id: "vol-10k",
               title: "10K Club",
-              subtitle: "Lift 10,000 kg lifetime",
+              subtitle: `Lift ${formatVolume(10_000, unit)} lifetime`,
               current: totalVolumeKg,
               target: 10_000,
               icon: "🐘",
+              kind: "volume",
             },
             {
               id: "vol-100k",
               title: "100K Tonnage",
-              subtitle: "Lift 100,000 kg lifetime",
+              subtitle: `Lift ${formatVolume(100_000, unit)} lifetime`,
               current: totalVolumeKg,
               target: 100_000,
               icon: "🚀",
+              kind: "volume",
             },
             {
               id: "vol-1m",
               title: "Million-Kilo Titan",
-              subtitle: "Lift 1,000,000 kg lifetime",
+              subtitle: `Lift ${formatVolume(1_000_000, unit)} lifetime`,
               current: totalVolumeKg,
               target: 1_000_000,
               icon: "🏆",
+              kind: "volume",
             },
             {
               id: "pr-5",
@@ -287,6 +316,7 @@ export function ProfileView() {
               current: totalPrs,
               target: 5,
               icon: "🥇",
+              kind: "prs",
             },
             {
               id: "pr-25",
@@ -295,6 +325,7 @@ export function ProfileView() {
               current: totalPrs,
               target: 25,
               icon: "🌟",
+              kind: "prs",
             },
             {
               id: "str-4",
@@ -303,6 +334,7 @@ export function ProfileView() {
               current: streakWeeks,
               target: 4,
               icon: "📅",
+              kind: "streak",
             },
             {
               id: "str-12",
@@ -311,10 +343,40 @@ export function ProfileView() {
               current: streakWeeks,
               target: 12,
               icon: "💎",
+              kind: "streak",
             },
           ];
 
+          const formatProgressText = (m: (typeof milestones)[number]) => {
+            if (m.kind === "volume") {
+              return `${formatVolume(m.current, unit)} / ${formatVolume(m.target, unit)}`;
+            }
+            if (m.kind === "streak") {
+              return `${m.current}w / ${m.target}w`;
+            }
+            return `${m.current} / ${m.target}`;
+          };
+
+          const formatRemainingText = (m: (typeof milestones)[number]) => {
+            const rem = Math.max(0, m.target - m.current);
+            if (m.kind === "volume") return `${formatVolume(rem, unit)} to go`;
+            if (m.kind === "workouts")
+              return `${rem} more ${rem === 1 ? "workout" : "workouts"} to go`;
+            if (m.kind === "prs") return `${rem} more ${rem === 1 ? "PR" : "PRs"} to go`;
+            return `${rem} more ${rem === 1 ? "week" : "weeks"} to go`;
+          };
+
           const unlockedCount = milestones.filter((m) => m.current >= m.target).length;
+          const nextUp = milestones
+            .filter((m) => m.current < m.target)
+            .sort((a, b) => b.current / b.target - a.current / a.target)[0];
+
+          const visibleMilestones = milestones.filter((m) => {
+            const unlocked = m.current >= m.target;
+            if (badgeFilter === "earned") return unlocked;
+            if (badgeFilter === "progress") return !unlocked;
+            return true;
+          });
 
           return (
             <>
@@ -325,7 +387,7 @@ export function ProfileView() {
                     Milestones &amp; Achievements
                   </h2>
                 </div>
-                <div className="flex items-center gap-2 text-xs">
+                <div className="flex flex-wrap items-center gap-2 text-xs">
                   {streakWeeks > 0 && (
                     <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2.5 py-0.5 font-semibold text-amber-500">
                       <Flame className="h-3 w-3" />
@@ -335,52 +397,116 @@ export function ProfileView() {
                   <span className="rounded-full bg-blue-500/10 px-2.5 py-0.5 font-semibold text-blue-500">
                     {unlockedCount} / {milestones.length} unlocked
                   </span>
+                  <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 dark:border-slate-800 dark:bg-[#0B0E14]">
+                    {(
+                      [
+                        { id: "all", label: "All" },
+                        { id: "earned", label: "Earned" },
+                        { id: "progress", label: "In Progress" },
+                      ] as const
+                    ).map((tab) => (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => setBadgeFilter(tab.id)}
+                        className={`rounded-md px-2 py-0.5 text-[11px] font-semibold transition ${
+                          badgeFilter === tab.id
+                            ? "bg-blue-600 text-white"
+                            : "text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
+                        }`}
+                      >
+                        {tab.label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               </div>
 
-              <div className="mt-4 grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-4">
-                {milestones.map((m) => {
-                  const unlocked = m.current >= m.target;
-                  const pct = Math.min(100, Math.round((m.current / m.target) * 100));
-                  return (
-                    <div
-                      key={m.id}
-                      className={`rounded-xl border p-3 transition ${
-                        unlocked
-                          ? "border-amber-500/40 bg-amber-500/5"
-                          : "border-slate-200/80 bg-slate-50/70 opacity-75 dark:border-slate-800 dark:bg-[#0B0E14]"
-                      }`}
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <span className={`text-lg ${unlocked ? "" : "grayscale"}`}>
-                          {m.icon}
-                        </span>
-                        {unlocked ? (
-                          <span className="rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-[9px] font-bold uppercase text-emerald-500">
-                            Earned
+              {nextUp && (
+                <div className="mt-3.5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-blue-500/30 bg-blue-500/[0.06] px-3.5 py-2.5 dark:bg-blue-500/10">
+                  <div className="flex items-center gap-2.5">
+                    <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-blue-600/15 text-base">
+                      {nextUp.icon}
+                    </span>
+                    <div>
+                      <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-slate-100">
+                        <Sparkles className="h-3.5 w-3.5 text-blue-500" />
+                        Next Up: {nextUp.title}
+                      </div>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        {formatRemainingText(nextUp)} ({formatProgressText(nextUp)})
+                      </p>
+                    </div>
+                  </div>
+                  <div className="w-full sm:w-36">
+                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
+                      <div
+                        className="h-full rounded-full bg-blue-600 transition-all"
+                        style={{
+                          width: `${Math.min(100, Math.round((nextUp.current / nextUp.target) * 100))}%`,
+                        }}
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {visibleMilestones.length === 0 ? (
+                <div className="mt-4 rounded-xl border border-dashed border-slate-200 p-6 text-center text-xs text-slate-500 dark:border-slate-800">
+                  {badgeFilter === "earned"
+                    ? "Complete your first workout to start unlocking achievement badges!"
+                    : "All milestones unlocked — incredible consistency!"}
+                </div>
+              ) : (
+                <div className="mt-4 grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-4">
+                  {visibleMilestones.map((m) => {
+                    const unlocked = m.current >= m.target;
+                    const pct = Math.min(100, Math.round((m.current / m.target) * 100));
+                    return (
+                      <div
+                        key={m.id}
+                        className={`rounded-xl border p-3 transition ${
+                          unlocked
+                            ? "border-amber-500/40 bg-amber-500/5"
+                            : "border-slate-200/80 bg-slate-50/70 opacity-85 dark:border-slate-800 dark:bg-[#0B0E14]"
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <span className={`text-lg ${unlocked ? "" : "grayscale"}`}>
+                            {m.icon}
                           </span>
-                        ) : (
-                          <span className="font-mono text-[10px] text-slate-400">
-                            {pct}%
-                          </span>
+                          {unlocked ? (
+                            <span className="rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-[9px] font-bold uppercase text-emerald-500">
+                              Earned
+                            </span>
+                          ) : (
+                            <span className="font-mono text-[10px] text-slate-400">
+                              {pct}%
+                            </span>
+                          )}
+                        </div>
+                        <div className="mt-1.5 text-xs font-semibold text-slate-900 dark:text-slate-100">
+                          {m.title}
+                        </div>
+                        <div className="mt-0.5 text-[10px] text-slate-500">{m.subtitle}</div>
+                        {!unlocked && (
+                          <div className="mt-2 space-y-1">
+                            <div className="h-1 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
+                              <div
+                                className="h-full rounded-full bg-blue-500 transition-all"
+                                style={{ width: `${pct}%` }}
+                              />
+                            </div>
+                            <div className="font-mono text-[9px] text-slate-400">
+                              {formatProgressText(m)}
+                            </div>
+                          </div>
                         )}
                       </div>
-                      <div className="mt-1.5 text-xs font-semibold text-slate-900 dark:text-slate-100">
-                        {m.title}
-                      </div>
-                      <div className="mt-0.5 text-[10px] text-slate-500">{m.subtitle}</div>
-                      {!unlocked && (
-                        <div className="mt-2 h-1 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
-                          <div
-                            className="h-full rounded-full bg-blue-500"
-                            style={{ width: `${pct}%` }}
-                          />
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
+                    );
+                  })}
+                </div>
+              )}
             </>
           );
         })()}
@@ -522,7 +648,7 @@ export function ProfileView() {
                   onClick={() => setDraft({ ...draft, avatarColor: hex })}
                   className={`h-7 w-7 rounded-full transition ${
                     draft.avatarColor === hex
-                      ? "ring-2 ring-white ring-offset-2 ring-offset-[#131822]"
+                      ? "ring-2 ring-slate-900 ring-offset-2 ring-offset-white dark:ring-white dark:ring-offset-[#131822]"
                       : "opacity-80 hover:opacity-100"
                   }`}
                   style={{ backgroundColor: hex }}
@@ -634,6 +760,7 @@ export function ProfileView() {
           onCreated={(settings) => {
             setShowCreateModal(false);
             handleProfileSwitched(settings);
+            toast.success("New athlete profile created");
           }}
         />
       )}
