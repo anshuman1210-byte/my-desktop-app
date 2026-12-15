@@ -734,6 +734,17 @@ export default function App() {
           onStartEmptyWorkout={() => startWorkoutMut.mutate(undefined)}
           onStartRoutine={(routineId) => startWorkoutMut.mutate({ routineId })}
           onOpenPlateCalc={() => setShowGlobalPlateCalc(true)}
+          onOpenShortcuts={() => setShowShortcuts(true)}
+          onToggleTheme={toggleTheme}
+          currentTheme={theme}
+          onStartRestTimer={(sec) => {
+            timer.start(sec, "Quick Rest");
+            toast.info(`Rest timer started (${sec}s)`);
+          }}
+          isCloudSignedIn={isCloudSignedIn}
+          onSyncNow={() => {
+            void syncNow(queryClient, { silent: false });
+          }}
           onPreviewExercise={(ex) => setPaletteExercise(ex)}
           onSwitchProfile={(profileId) => switchProfileMut.mutate(profileId)}
         />
