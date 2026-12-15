@@ -296,6 +296,12 @@ export default function App() {
 
   return (
     <div className="flex h-dvh flex-col overflow-hidden bg-slate-50 text-slate-900 md:flex-row dark:bg-[#0B0E14] dark:text-slate-100">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-50 focus:rounded-lg focus:bg-blue-600 focus:px-3 focus:py-2 focus:text-xs focus:font-semibold focus:text-white focus:shadow-lg"
+      >
+        Skip to main content
+      </a>
       {/* Desktop Sidebar */}
       <aside className="hidden w-60 shrink-0 flex-col border-r border-slate-200 bg-white md:flex dark:border-slate-800/80 dark:bg-[#0F131C]">
         <div className="flex items-center justify-between gap-2 px-4 py-4">
@@ -356,6 +362,8 @@ export default function App() {
             return (
               <button
                 key={key}
+                type="button"
+                aria-current={active ? "page" : undefined}
                 onClick={() => setActiveNav(key)}
                 className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-sm font-medium transition ${
                   active
@@ -609,7 +617,11 @@ export default function App() {
           </div>
         </header>
 
-        <main className="flex-1 overflow-y-auto p-3.5 sm:p-5 md:p-6">
+        <main
+          id="main-content"
+          tabIndex={-1}
+          className="flex-1 overflow-y-auto p-3.5 focus:outline-none sm:p-5 md:p-6"
+        >
           <Suspense fallback={<ViewSkeleton />}>
             {activeNav === "logger" && <LoggerView />}
             {activeNav === "routines" && (
@@ -677,6 +689,7 @@ export default function App() {
               <button
                 key={key}
                 type="button"
+                aria-current={active ? "page" : undefined}
                 onClick={() => setActiveNav(key)}
                 className={`relative flex min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-lg py-1.5 text-[11px] font-medium transition ${
                   active
