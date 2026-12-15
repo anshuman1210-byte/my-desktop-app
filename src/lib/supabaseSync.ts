@@ -93,7 +93,7 @@ export function redactSecrets(message: string): string {
   return message
     .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, "Bearer [REDACTED]")
     .replace(/eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]*/g, "[JWT_REDACTED]")
-    .replace(/\b(?:sb_(?:publishable|secret)|ilw)_[A-Za-z0-9_-]{8,}\b/g, "[TOKEN_REDACTED]");
+    .replace(/\b(?:sb_(?:publishable|secret)|ilaw|ilw)_[A-Za-z0-9_-]{8,}\b/g, "[TOKEN_REDACTED]");
 }
 
 function extractApiError(data: unknown, fallback: string): string {
