@@ -1053,165 +1053,225 @@ export function LoggerView() {
   // ============================================================
   // ACTIVE WORKOUT SESSION
   // ============================================================
+  const totalPlannedSets = active.exercises.reduce((sum, e) => sum + e.sets.length, 0);
+  const completedTotalSets = active.exercises.reduce(
+    (sum, e) => sum + e.sets.filter((s) => s.isCompleted).length,
+    0,
+  );
+  const sessionProgressPct =
+    totalPlannedSets > 0
+      ? Math.round((completedTotalSets / totalPlannedSets) * 100)
+      : 0;
+  const timerRatio =
+    timer.totalSeconds > 0
+      ? Math.max(0, Math.min(1, timer.remainingSeconds / timer.totalSeconds))
+      : 0;
+  const timerRingRadius = 15;
+  const timerRingCirc = 2 * Math.PI * timerRingRadius;
+  const timerRingOffset = timerRingCirc * (1 - timerRatio);
+
   return (
     <div className="mx-auto max-w-4xl space-y-5 pb-16">
-      {/* Top Sticky Header */}
-      <div className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white/95 p-3 shadow-sm backdrop-blur-sm sm:p-4 dark:border-slate-800 dark:bg-[#131822]/95">
-        <div className="min-w-0 flex-1">
-          <input
-            type="text"
-            defaultValue={active.title}
-            onBlur={(e) => {
-              const val = e.target.value.trim();
-              if (val && val !== active.title) {
-                ipc.updateWorkoutMeta(active.id, val, active.notes).then(() => {
-                  queryClient.invalidateQueries({ queryKey: ["activeWorkout"] });
-                });
-              }
-            }}
-            className="w-full bg-transparent text-base font-bold text-slate-900 focus:outline-none sm:text-lg dark:text-slate-100"
-          />
-          <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-slate-500">
-            <span className="inline-flex items-center gap-1 font-medium text-blue-500">
-              <Clock className="h-3.5 w-3.5" />
-              {formatDuration(elapsedSeconds)}
-            </span>
-            <span>Volume: {formatVolume(liveStats.volumeKg, unit)}</span>
-            <span>Sets: {liveStats.workingSets}</span>
-            <span className="inline-flex items-center gap-1 sm:border-l sm:border-slate-200 sm:pl-3 dark:sm:border-slate-700">
-              <Timer className="h-3 w-3 text-slate-400" />
-              {[60, 90, 120, 180].map((sec) => (
-                <button
-                  key={sec}
-                  type="button"
-                  onClick={() => timer.start(sec, "Manual Rest")}
-                  title={`Start ${sec}s rest timer`}
-                  className="rounded bg-slate-100 px-2 py-1 text-[11px] font-semibold text-slate-600 transition hover:bg-blue-600 hover:text-white md:px-1.5 md:py-0.5 md:text-[10px] dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-blue-600"
-                >
-                  {sec >= 120 ? `${sec / 60}m` : `${sec}s`}
-                </button>
-              ))}
-            </span>
-            {active.routineId && settings && (
-              <span className="inline-flex items-center gap-1 sm:border-l sm:border-slate-200 sm:pl-3 dark:sm:border-slate-700">
-                <span className="text-[10px] text-slate-400">Prev:</span>
-                {(["overall", "routine"] as const).map((mode) => {
-                  const activeMode = settings.logger.previousSetMode ?? "overall";
-                  return (
+      {/* Top Sticky Session Progress Header + Pinned Circular Rest-Timer */}
+      <div className="sticky top-0 z-20 space-y-2">
+        <div className="overflow-hidden rounded-xl border border-slate-200 bg-white/95 shadow-sm backdrop-blur-md dark:border-slate-800 dark:bg-[#131822]/95">
+          <div className="flex flex-wrap items-center justify-between gap-3 p-3 sm:p-4">
+            <div className="min-w-0 flex-1">
+              <input
+                type="text"
+                defaultValue={active.title}
+                onBlur={(e) => {
+                  const val = e.target.value.trim();
+                  if (val && val !== active.title) {
+                    ipc.updateWorkoutMeta(active.id, val, active.notes).then(() => {
+                      queryClient.invalidateQueries({ queryKey: ["activeWorkout"] });
+                    });
+                  }
+                }}
+                className="w-full bg-transparent text-base font-bold text-slate-900 focus:outline-none sm:text-lg dark:text-slate-100"
+              />
+              <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-slate-500">
+                <span className="inline-flex items-center gap-1 font-mono font-semibold text-blue-500">
+                  <Clock className="h-3.5 w-3.5" />
+                  {formatDuration(elapsedSeconds)}
+                </span>
+                <span>Volume: {formatVolume(liveStats.volumeKg, unit)}</span>
+                <span className="inline-flex items-center gap-1 font-medium text-slate-700 dark:text-slate-300">
+                  <Check
+                    className={`h-3.5 w-3.5 ${
+                      sessionProgressPct === 100 && totalPlannedSets > 0
+                        ? "text-emerald-500"
+                        : "text-blue-500"
+                    }`}
+                  />
+                  {completedTotalSets}/{totalPlannedSets} sets
+                </span>
+                <span className="inline-flex items-center gap-1 sm:border-l sm:border-slate-200 sm:pl-3 dark:sm:border-slate-700">
+                  <Timer className="h-3 w-3 text-slate-400" />
+                  {[60, 90, 120, 180].map((sec) => (
                     <button
-                      key={mode}
+                      key={sec}
                       type="button"
-                      onClick={() => {
-                        if (activeMode === mode) return;
-                        void saveSettings({
-                          ...settings,
-                          logger: { ...settings.logger, previousSetMode: mode },
-                        }).then(() => {
-                          queryClient.invalidateQueries({ queryKey: ["activeWorkout"] });
-                          useSyncStore.getState().scheduleSync(queryClient);
-                        });
-                      }}
-                      title={
-                        mode === "routine"
-                          ? "Show previous sets from the last time you ran this specific routine"
-                          : "Show previous sets from the last time you did each exercise overall"
-                      }
-                      className={`rounded px-1.5 py-0.5 text-[10px] font-semibold transition ${
-                        activeMode === mode
-                          ? "bg-blue-600 text-white"
-                          : "bg-slate-100 text-slate-500 hover:text-slate-900 dark:bg-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
-                      }`}
+                      onClick={() => timer.start(sec, "Manual Rest")}
+                      title={`Start ${sec}s rest timer`}
+                      className="rounded bg-slate-100 px-2 py-1 text-[11px] font-semibold text-slate-600 transition hover:bg-blue-600 hover:text-white md:px-1.5 md:py-0.5 md:text-[10px] dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-blue-600"
                     >
-                      {mode === "routine" ? "Routine" : "Overall"}
+                      {sec >= 120 ? `${sec / 60}m` : `${sec}s`}
                     </button>
-                  );
-                })}
-              </span>
-            )}
-          </div>
-        </div>
-
-        <div className="flex w-full items-center justify-end gap-2 sm:w-auto">
-          <button
-            onClick={() => {
-              setPlateCalcWeight(undefined);
-              setShowPlateCalc(true);
-            }}
-            title="Barbell Plate Calculator"
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-2 text-xs font-medium text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
-          >
-            <Calculator className="h-4 w-4" />
-            Plates
-          </button>
-          <button
-            onClick={() => setShowDiscardConfirm(true)}
-            className="rounded-lg border border-rose-500/30 px-3 py-2 text-xs font-medium text-rose-500 hover:bg-rose-500/10"
-          >
-            Discard
-          </button>
-          <button
-            onClick={() => setShowFinishModal(true)}
-            className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white shadow-sm hover:bg-emerald-500"
-          >
-            Finish
-          </button>
-        </div>
-      </div>
-
-      {/* Live Rest Timer Banner */}
-      {timer.isRunning && (
-        <div className="overflow-hidden rounded-xl border border-blue-500/30 bg-blue-600/10">
-          <div className="flex items-center justify-between px-4 py-3">
-            <div className="flex items-center gap-3">
-              <Timer className="h-5 w-5 text-blue-500" />
-              <div>
-                <div className="text-sm font-bold text-blue-600 dark:text-blue-400">
-                  Rest: {formatDuration(timer.remainingSeconds)}
-                </div>
-                {timer.label && (
-                  <div className="text-[11px] text-slate-500">{timer.label}</div>
+                  ))}
+                </span>
+                {active.routineId && settings && (
+                  <span className="inline-flex items-center gap-1 sm:border-l sm:border-slate-200 sm:pl-3 dark:sm:border-slate-700">
+                    <span className="text-[10px] text-slate-400">Prev:</span>
+                    {(["overall", "routine"] as const).map((mode) => {
+                      const activeMode = settings.logger.previousSetMode ?? "overall";
+                      return (
+                        <button
+                          key={mode}
+                          type="button"
+                          onClick={() => {
+                            if (activeMode === mode) return;
+                            void saveSettings({
+                              ...settings,
+                              logger: { ...settings.logger, previousSetMode: mode },
+                            }).then(() => {
+                              queryClient.invalidateQueries({ queryKey: ["activeWorkout"] });
+                              useSyncStore.getState().scheduleSync(queryClient);
+                            });
+                          }}
+                          title={
+                            mode === "routine"
+                              ? "Show previous sets from the last time you ran this specific routine"
+                              : "Show previous sets from the last time you did each exercise overall"
+                          }
+                          className={`rounded px-1.5 py-0.5 text-[10px] font-semibold transition ${
+                            activeMode === mode
+                              ? "bg-blue-600 text-white"
+                              : "bg-slate-100 text-slate-500 hover:text-slate-900 dark:bg-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
+                          }`}
+                        >
+                          {mode === "routine" ? "Routine" : "Overall"}
+                        </button>
+                      );
+                    })}
+                  </span>
                 )}
               </div>
             </div>
-            <div className="flex items-center gap-1.5">
+
+            <div className="flex w-full items-center justify-end gap-2 sm:w-auto">
               <button
+                onClick={() => {
+                  setPlateCalcWeight(undefined);
+                  setShowPlateCalc(true);
+                }}
+                title="Barbell Plate Calculator"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-2 text-xs font-medium text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+              >
+                <Calculator className="h-4 w-4" />
+                Plates
+              </button>
+              <button
+                onClick={() => setShowDiscardConfirm(true)}
+                className="rounded-lg border border-rose-500/30 px-3 py-2 text-xs font-medium text-rose-500 hover:bg-rose-500/10"
+              >
+                Discard
+              </button>
+              <button
+                onClick={() => setShowFinishModal(true)}
+                className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white shadow-sm hover:bg-emerald-500"
+              >
+                Finish
+              </button>
+            </div>
+          </div>
+
+          {/* Session Set Completion Progress Meter */}
+          <div className="h-1 w-full bg-slate-100 dark:bg-slate-800/80">
+            <div
+              className={`h-full transition-all duration-300 ${
+                sessionProgressPct === 100 && totalPlannedSets > 0
+                  ? "bg-emerald-500"
+                  : "bg-blue-500"
+              }`}
+              style={{ width: `${sessionProgressPct}%` }}
+            />
+          </div>
+        </div>
+
+        {/* Sticky Circular Countdown Rest-Timer Pill */}
+        {timer.isRunning && (
+          <div className="flex items-center justify-between gap-3 rounded-xl border border-blue-500/35 bg-white/95 px-3.5 py-2 shadow-md backdrop-blur-md dark:bg-[#131822]/95">
+            <div className="flex min-w-0 items-center gap-3">
+              <div className="relative flex h-10 w-10 shrink-0 items-center justify-center">
+                <svg className="h-10 w-10 -rotate-90" viewBox="0 0 36 36">
+                  <circle
+                    cx="18"
+                    cy="18"
+                    r={timerRingRadius}
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="3"
+                    className="text-blue-500/15"
+                  />
+                  <circle
+                    cx="18"
+                    cy="18"
+                    r={timerRingRadius}
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="3"
+                    strokeLinecap="round"
+                    strokeDasharray={timerRingCirc}
+                    strokeDashoffset={timerRingOffset}
+                    className={`transition-all duration-500 ${
+                      timer.remainingSeconds <= 10 ? "text-amber-500" : "text-blue-500"
+                    }`}
+                  />
+                </svg>
+                <Timer className="h-3.5 w-3.5 text-blue-500" />
+              </div>
+              <div className="min-w-0">
+                <div
+                  className={`font-mono text-sm font-bold ${
+                    timer.remainingSeconds <= 10
+                      ? "text-amber-500"
+                      : "text-blue-600 dark:text-blue-400"
+                  }`}
+                >
+                  Rest · {formatDuration(timer.remainingSeconds)}
+                </div>
+                {timer.label && (
+                  <div className="truncate text-[11px] text-slate-500">{timer.label}</div>
+                )}
+              </div>
+            </div>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <button
+                type="button"
                 onClick={() => timer.adjust(-15)}
-                className="rounded-md bg-white/80 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-white dark:bg-slate-800 dark:text-slate-200"
+                className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
               >
                 -15s
               </button>
               <button
+                type="button"
                 onClick={() => timer.adjust(15)}
-                className="rounded-md bg-white/80 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-white dark:bg-slate-800 dark:text-slate-200"
+                className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
               >
                 +15s
               </button>
               <button
+                type="button"
                 onClick={() => timer.stop()}
-                className="rounded-md bg-blue-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-blue-500"
+                className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-500"
               >
                 Skip
               </button>
             </div>
           </div>
-          <div className="h-1 w-full bg-blue-500/15">
-            <div
-              className="h-full bg-blue-500 transition-all duration-500"
-              style={{
-                width: `${Math.max(
-                  0,
-                  Math.min(
-                    100,
-                    timer.totalSeconds > 0
-                      ? (timer.remainingSeconds / timer.totalSeconds) * 100
-                      : 0,
-                  ),
-                )}%`,
-              }}
-            />
-          </div>
-        </div>
-      )}
+        )}
+      </div>
 
       {/* Exercise Cards */}
       <div className="space-y-4">

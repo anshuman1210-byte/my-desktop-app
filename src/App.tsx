@@ -543,17 +543,33 @@ export default function App() {
         </main>
 
         {activeWorkout && activeNav !== "logger" && (
-          <div className="flex shrink-0 items-center justify-between gap-2 border-t border-slate-200 bg-white px-4 py-2.5 shadow-lg md:px-6 md:py-3 dark:border-slate-800 dark:bg-[#131822]">
+          <div className="flex shrink-0 items-center justify-between gap-2 border-t border-slate-200 bg-white/95 px-4 py-2.5 shadow-lg backdrop-blur-md md:px-6 md:py-3 dark:border-slate-800 dark:bg-[#131822]/95">
             <div className="flex min-w-0 items-center gap-2.5">
               <span className="h-2.5 w-2.5 shrink-0 animate-pulse rounded-full bg-emerald-500" />
               <span className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">
                 {activeWorkout.title}
               </span>
               {timer.isRunning && (
-                <span className="inline-flex shrink-0 items-center gap-1 rounded-md bg-blue-500/15 px-2 py-0.5 text-xs font-medium text-blue-500">
+                <div className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-blue-500/30 bg-blue-500/10 px-2 py-0.5 text-xs font-semibold text-blue-500">
                   <Timer className="h-3.5 w-3.5" />
-                  {formatDuration(timer.remainingSeconds)}
-                </span>
+                  <span className="font-mono">{formatDuration(timer.remainingSeconds)}</span>
+                  <button
+                    type="button"
+                    onClick={() => timer.adjust(15)}
+                    className="rounded bg-blue-500/15 px-1 text-[10px] hover:bg-blue-500/25"
+                    title="Add 15s rest"
+                  >
+                    +15s
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => timer.stop()}
+                    className="rounded bg-blue-600 px-1.5 text-[10px] text-white hover:bg-blue-500"
+                    title="Skip rest timer"
+                  >
+                    Skip
+                  </button>
+                </div>
               )}
             </div>
             <button
