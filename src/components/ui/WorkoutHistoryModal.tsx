@@ -2,69 +2,15 @@ import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Calendar, Check, Clock, Copy, Plus, Save, Share2, Trash2, X } from "lucide-react";
 import { Exercise, ipc, WorkoutDetail } from "../../lib/ipc";
-import { formatDistance, formatDuration, formatVolume, formatWeight } from "../../lib/units";
+import { formatDuration, formatVolume } from "../../lib/units";
 import { shareOrDownloadWorkoutCard } from "../../lib/workoutShareCard";
+import { buildWorkoutTextSummary } from "../../lib/workoutSummary";
 import { READINESS_TAGS, tagChipClasses } from "../../lib/readinessTags";
 import { useSettingsStore } from "../../stores/useSettingsStore";
 import { useSyncStore } from "../../stores/useSyncStore";
 import { toast } from "../../stores/useToastStore";
 import { SetRowEditor } from "../../features/logger/LoggerView";
 import { ExercisePickerModal } from "./ExercisePickerModal";
-
-function buildWorkoutTextSummary(
-  workout: WorkoutDetail,
-  weightUnit: "kg" | "lb",
-  distanceUnit: "km" | "mi",
-): string {
-  const dateStr = new Date(workout.startedAt).toLocaleDateString(undefined, {
-    weekday: "short",
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-  });
-  const lines: string[] = [
-    `**${workout.title}** — ${dateStr}`,
-    `Duration: ${formatDuration(workout.durationSeconds ?? 0)} | Volume: ${formatVolume(workout.totalVolumeKg, weightUnit)} | Working Sets: ${workout.totalWorkingSets}`,
-  ];
-  if (workout.notes?.trim()) {
-    lines.push(`Notes: ${workout.notes.trim()}`);
-  }
-  lines.push("");
-
-  for (const ex of workout.exercises) {
-    lines.push(`• ${ex.exerciseName}`);
-    const completed = ex.sets.filter((s) => s.isCompleted);
-    const setsToShow = completed.length > 0 ? completed : ex.sets;
-    for (const [idx, s] of setsToShow.entries()) {
-      const tag =
-        s.setType === "warmup"
-          ? " [W]"
-          : s.setType === "dropset"
-            ? " [D]"
-            : s.setType === "failure"
-              ? " [F]"
-              : "";
-      let desc = "";
-      if (ex.exerciseType === "distance_duration") {
-        const parts: string[] = [];
-        if (s.distanceMeters) parts.push(formatDistance(s.distanceMeters, distanceUnit));
-        if (s.durationSeconds) parts.push(formatDuration(s.durationSeconds));
-        desc = parts.join(" · ") || "—";
-      } else if (ex.exerciseType === "duration") {
-        desc = s.durationSeconds ? formatDuration(s.durationSeconds) : "—";
-      } else if (ex.exerciseType === "bodyweight_reps") {
-        desc = s.reps != null ? `${s.reps} reps` : "—";
-      } else {
-        const w = s.weightKg != null ? formatWeight(s.weightKg, weightUnit) : "BW";
-        const r = s.reps != null ? `× ${s.reps}` : "";
-        desc = `${w} ${r}`.trim();
-      }
-      const rpe = s.rpe != null ? ` @ RPE ${s.rpe}` : "";
-      lines.push(`  ${idx + 1}. ${desc}${tag}${rpe}`);
-    }
-  }
-  return lines.join("\n").trim();
-}
 
 export function WorkoutHistoryModal({
   workoutId,
