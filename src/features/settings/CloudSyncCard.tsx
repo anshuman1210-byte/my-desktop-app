@@ -13,6 +13,7 @@ import {
   LogOut,
   RefreshCw,
   Send,
+  ShieldCheck,
   Trash2,
   Watch,
 } from "lucide-react";
@@ -66,6 +67,7 @@ export function CloudSyncCard() {
   const [watchMeta, setWatchMeta] = useState<AppleWatchTokenMeta | null>(null);
   const [freshToken, setFreshToken] = useState<string | null>(null);
   const [watchBusy, setWatchBusy] = useState(false);
+  const [confirmRevoke, setConfirmRevoke] = useState(false);
   const [copiedField, setCopiedField] = useState<"url" | "token" | null>(null);
 
   useEffect(() => {
@@ -109,17 +111,19 @@ export function CloudSyncCard() {
 
   const handleGenerateWatchToken = async () => {
     setWatchBusy(true);
+    setConfirmRevoke(false);
     setError(null);
     setNotice(null);
     try {
       const { token, webhookUrl } = await generateAppleWatchToken(activeProfileId);
       setFreshToken(token);
-      setWatchMeta({
+      setWatchMeta((prev) => ({
         hasToken: true,
         createdAt: new Date().toISOString(),
         lastUsedAt: null,
+        totalImports: prev?.totalImports ?? 0,
         webhookUrl,
-      });
+      }));
       setNotice(
         "Apple Watch sync token generated! Copy it below and paste it into your iPhone Shortcut's X-IronLog-Token header.",
       );
@@ -137,10 +141,13 @@ export function CloudSyncCard() {
     try {
       await revokeAppleWatchToken(activeProfileId);
       setFreshToken(null);
+      setConfirmRevoke(false);
       setWatchMeta((prev) =>
-        prev ? { ...prev, hasToken: false, createdAt: null, lastUsedAt: null } : null,
+        prev
+          ? { ...prev, hasToken: false, createdAt: null, lastUsedAt: null, totalImports: 0 }
+          : null,
       );
-      setNotice("Apple Watch sync token revoked.");
+      setNotice("Apple Watch sync token revoked. Existing Shortcuts can no longer import.");
     } catch (err) {
       setError(extractErrorMessage(err, "Failed to revoke Apple Watch token"));
     } finally {
@@ -183,8 +190,19 @@ export function CloudSyncCard() {
       setError("Enter your Supabase Publishable / Anon Key.");
       return;
     }
-    if (!email.trim() || password.length < 6) {
-      setError("Enter a valid email and a password of at least 6 characters.");
+    if (!email.trim()) {
+      setError("Enter a valid email address.");
+      return;
+    }
+    if (authMode === "signup") {
+      if (password.length < 10 || !/[A-Za-z]/.test(password) || !/\d/.test(password)) {
+        setError(
+          "New accounts require a password of at least 10 characters containing letters and numbers.",
+        );
+        return;
+      }
+    } else if (password.length < 6) {
+      setError("Enter your password (at least 6 characters).");
       return;
     }
 
@@ -301,6 +319,12 @@ export function CloudSyncCard() {
               Go to <strong>Project Settings → API</strong>, copy your{" "}
               <strong>Project URL</strong> and <strong>Publishable / Anon Key</strong>{" "}
               below, and sign in with the same email &amp; password on both Mac and iPhone.
+            </li>
+            <li>
+              <strong>Personal-use tip:</strong> After creating your account, disable{" "}
+              <em>Allow new users to sign up</em> in{" "}
+              <strong>Supabase Auth → Sign In / Providers</strong> so nobody else can register
+              on your personal backend.
             </li>
           </ol>
         </div>
@@ -535,27 +559,68 @@ export function CloudSyncCard() {
                     </button>
                   )}
 
-                  {watchMeta?.hasToken && (
+                  {watchMeta?.hasToken && !confirmRevoke && (
                     <button
                       type="button"
                       disabled={watchBusy}
-                      onClick={() => void handleRevokeWatchToken()}
+                      onClick={() => setConfirmRevoke(true)}
                       className="inline-flex items-center gap-1 rounded-lg border border-rose-500/30 px-2.5 py-1.5 text-xs font-medium text-rose-500 hover:bg-rose-500/10 disabled:opacity-60"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                       Revoke
                     </button>
                   )}
+
+                  {watchMeta?.hasToken && confirmRevoke && (
+                    <div className="inline-flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={watchBusy}
+                        onClick={() => void handleRevokeWatchToken()}
+                        className="inline-flex items-center gap-1 rounded-lg bg-rose-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-rose-500 disabled:opacity-60"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        Confirm Revoke
+                      </button>
+                      <button
+                        type="button"
+                        disabled={watchBusy}
+                        onClick={() => setConfirmRevoke(false)}
+                        className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  )}
                 </div>
 
-                {watchMeta?.lastUsedAt && (
-                  <p className="text-[11px] text-slate-500">
-                    Last Apple Watch import:{" "}
-                    <strong className="text-slate-700 dark:text-slate-300">
-                      {new Date(watchMeta.lastUsedAt).toLocaleString()}
-                    </strong>
-                  </p>
+                {watchMeta?.hasToken && (
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500">
+                    {watchMeta.lastUsedAt && (
+                      <span>
+                        Last import:{" "}
+                        <strong className="text-slate-700 dark:text-slate-300">
+                          {new Date(watchMeta.lastUsedAt).toLocaleString()}
+                        </strong>
+                      </span>
+                    )}
+                    <span>
+                      Total synced:{" "}
+                      <strong className="text-slate-700 dark:text-slate-300">
+                        {watchMeta.totalImports}
+                      </strong>{" "}
+                      {watchMeta.totalImports === 1 ? "workout" : "workouts"}
+                    </span>
+                  </div>
                 )}
+
+                <div className="flex items-center gap-1.5 rounded-lg border border-emerald-500/20 bg-emerald-500/5 px-2.5 py-1.5 text-[11px] text-emerald-700 dark:text-emerald-300">
+                  <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
+                  <span>
+                    Hardened endpoint: 256 KB payload cap · 50 workouts/batch · 30 req / 10 min
+                    rate limit · physiological bounds enforced
+                  </span>
+                </div>
 
                 <div className="rounded-lg border border-slate-200 bg-white p-3 text-[11px] leading-relaxed text-slate-600 dark:border-slate-800 dark:bg-[#131822] dark:text-slate-300">
                   <p className="font-semibold text-slate-800 dark:text-slate-100">
@@ -680,7 +745,11 @@ export function CloudSyncCard() {
                 autoComplete={authMode === "signin" ? "current-password" : "new-password"}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder="Minimum 6 characters"
+                placeholder={
+                  authMode === "signup"
+                    ? "10+ chars with letters & numbers"
+                    : "Enter your password"
+                }
                 className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
               />
             </div>

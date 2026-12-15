@@ -8,8 +8,10 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
 
 use crate::commands::measurements::{
-    decode_base64, encode_base64, mime_for_rel_path, photos_dir,
+    MAX_PHOTO_BYTES, MAX_THUMB_BYTES, decode_base64, detect_and_validate_image_bytes,
+    encode_base64, mime_for_rel_path, photos_dir,
 };
+use crate::io::crypto::{constant_time_eq, sha256_hex};
 use crate::db::Database;
 use crate::domain::pr_engine::{recalculate_all_e1rms_and_prs, recalculate_prs_for_exercises};
 use crate::error::{AppError, AppResult};
@@ -1604,6 +1606,7 @@ pub fn sync_read_photo_bytes(
 #[tauri::command]
 pub fn sync_write_photo_bytes(
     app: AppHandle,
+    db: State<'_, Database>,
     payload: WritePhotoBytesPayload,
 ) -> AppResult<()> {
     validate_photo_rel_path(&payload.rel_path)?;
@@ -1611,14 +1614,39 @@ pub fn sync_write_photo_bytes(
     let root = photos_dir(&app)?;
     fs::create_dir_all(root.join("thumbs"))?;
 
+    let expected_sha256: Option<String> = db.with_conn(|conn| {
+        conn.query_row(
+            "SELECT sha256 FROM progress_photos WHERE rel_path = ?1 LIMIT 1",
+            params![payload.rel_path],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(Into::into)
+    })?;
+
     if let Some(full_b64) = payload.full_base64 {
         let bytes = decode_base64(&full_b64)
             .ok_or_else(|| AppError::Validation("Invalid full photo base64".to_string()))?;
+        detect_and_validate_image_bytes(&bytes, MAX_PHOTO_BYTES)?;
+        if let Some(ref expected) = expected_sha256 {
+            let trimmed = expected.trim();
+            // Verify SHA-256 digest when the DB stores a 64-char hex checksum
+            if trimmed.len() == 64 && trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+                let actual = sha256_hex(&bytes);
+                if !constant_time_eq(trimmed.to_ascii_lowercase().as_bytes(), actual.as_bytes()) {
+                    return Err(AppError::Validation(
+                        "Downloaded progress photo failed SHA-256 integrity verification"
+                            .to_string(),
+                    ));
+                }
+            }
+        }
         fs::write(root.join(&payload.rel_path), &bytes)?;
     }
     if let Some(thumb_b64) = payload.thumb_base64 {
         let bytes = decode_base64(&thumb_b64)
             .ok_or_else(|| AppError::Validation("Invalid thumbnail photo base64".to_string()))?;
+        detect_and_validate_image_bytes(&bytes, MAX_THUMB_BYTES)?;
         fs::write(root.join(&payload.thumb_rel_path), &bytes)?;
     }
     Ok(())

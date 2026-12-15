@@ -614,6 +614,8 @@ export const ipc = {
       csvContent,
       weightUnit: weightUnit ?? null,
     }),
+  runDbIntegrityCheck: (repair = false) =>
+    invoke<IntegrityReport>("db_integrity_check", { repair }),
 
   // User Profiles
   listProfiles: () => invoke<ProfilesRegistry>("profile_list"),
@@ -806,6 +808,20 @@ export interface ImportSummary {
   routinesImported: number;
   measurementsImported: number;
   customExercisesCreated: number;
+}
+
+export interface IntegrityReport {
+  sqliteIntegrityOk: boolean;
+  sqliteIntegrityDetails: string[];
+  foreignKeyViolations: number;
+  mismatchedWorkoutTotals: number;
+  missingPhotoFiles: number;
+  orphanedPhotoFiles: number;
+  repairedWorkouts: number;
+  recalculatedPrExercises: number;
+  cleanedOrphanFiles: number;
+  vacuumed: boolean;
+  checkedAt: string;
 }
 
 // ============================================================

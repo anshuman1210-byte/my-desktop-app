@@ -1,0 +1,23 @@
+title = "IronLog Gitleaks Config"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "ironlog-apple-watch-token"
+description = "IronLog Apple Watch webhook bearer token"
+regex = '''ilaw_[0-9a-fA-F]{32,64}'''
+tags = ["secret", "ironlog", "webhook"]
+
+[[rules]]
+id = "supabase-service-role-key"
+description = "Supabase secret or service_role API key"
+regex = '''sb_secret_[A-Za-z0-9_-]{20,}'''
+tags = ["secret", "supabase"]
+
+[allowlist]
+description = "Allow synthetic test fixtures and example templates"
+paths = [
+  '''^\.env\.example$''',
+  '''^src-tauri/src/io/crypto\.rs$''',
+]

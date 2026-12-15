@@ -62,16 +62,50 @@ function normalizeUrl(url: string): string {
   return url.trim().replace(/\/+$/, "");
 }
 
+function assertValidSupabaseUrl(url: string): string {
+  const clean = normalizeUrl(url);
+  let parsed: URL;
+  try {
+    parsed = new URL(clean);
+  } catch {
+    throw new Error("Invalid Supabase Project URL.");
+  }
+  if (
+    parsed.protocol !== "https:" ||
+    parsed.username ||
+    parsed.password ||
+    (parsed.pathname && parsed.pathname !== "/") ||
+    parsed.search ||
+    parsed.hash ||
+    !(
+      parsed.hostname.endsWith(".supabase.co") ||
+      parsed.hostname.endsWith(".supabase.in")
+    )
+  ) {
+    throw new Error(
+      "Supabase Project URL must be a valid https://<project>.supabase.co origin.",
+    );
+  }
+  return clean;
+}
+
+export function redactSecrets(message: string): string {
+  return message
+    .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, "Bearer [REDACTED]")
+    .replace(/eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]*/g, "[JWT_REDACTED]")
+    .replace(/\b(?:sb_(?:publishable|secret)|ilw)_[A-Za-z0-9_-]{8,}\b/g, "[TOKEN_REDACTED]");
+}
+
 function extractApiError(data: unknown, fallback: string): string {
   if (data && typeof data === "object") {
     const obj = data as Record<string, unknown>;
     for (const key of ["error_description", "msg", "message", "hint", "details"]) {
       if (typeof obj[key] === "string" && obj[key]) {
-        return obj[key] as string;
+        return redactSecrets(obj[key] as string);
       }
     }
   }
-  return fallback;
+  return redactSecrets(fallback);
 }
 
 function base64ToUint8Array(base64: string): Uint8Array {
@@ -132,7 +166,7 @@ export async function signUpSupabase(
   password: string,
   currentConfig: CloudSyncConfig,
 ): Promise<{ config: CloudSyncConfig; needsEmailConfirmation: boolean }> {
-  const baseUrl = normalizeUrl(supabaseUrl);
+  const baseUrl = assertValidSupabaseUrl(supabaseUrl);
   const res = await fetch(`${baseUrl}/auth/v1/signup`, {
     method: "POST",
     headers: {
@@ -175,7 +209,7 @@ export async function signInSupabase(
   password: string,
   currentConfig: CloudSyncConfig,
 ): Promise<CloudSyncConfig> {
-  const baseUrl = normalizeUrl(supabaseUrl);
+  const baseUrl = assertValidSupabaseUrl(supabaseUrl);
   const res = await fetch(`${baseUrl}/auth/v1/token?grant_type=password`, {
     method: "POST",
     headers: {
@@ -697,6 +731,7 @@ export interface AppleWatchTokenMeta {
   hasToken: boolean;
   createdAt: string | null;
   lastUsedAt: string | null;
+  totalImports: number;
   webhookUrl: string;
 }
 
@@ -727,7 +762,7 @@ export async function getAppleWatchTokenMeta(
   const res = await fetch(
     `${baseUrl}/rest/v1/ironlog_webhook_tokens?user_id=eq.${encodeURIComponent(
       config.userId!,
-    )}&profile_id=eq.${encodeURIComponent(profileId)}&select=created_at,last_used_at`,
+    )}&profile_id=eq.${encodeURIComponent(profileId)}&select=created_at,last_used_at,total_imports`,
     {
       headers: {
         apikey: config.supabaseAnonKey,
@@ -736,14 +771,25 @@ export async function getAppleWatchTokenMeta(
     },
   );
   if (!res.ok) {
-    return { hasToken: false, createdAt: null, lastUsedAt: null, webhookUrl };
+    return {
+      hasToken: false,
+      createdAt: null,
+      lastUsedAt: null,
+      totalImports: 0,
+      webhookUrl,
+    };
   }
-  const rows = (await res.json()) as { created_at: string; last_used_at: string | null }[];
+  const rows = (await res.json()) as {
+    created_at: string;
+    last_used_at: string | null;
+    total_imports?: number | null;
+  }[];
   const row = rows[0];
   return {
     hasToken: Boolean(row),
     createdAt: row?.created_at ?? null,
     lastUsedAt: row?.last_used_at ?? null,
+    totalImports: row?.total_imports ?? 0,
     webhookUrl,
   };
 }
@@ -774,6 +820,9 @@ export async function generateAppleWatchToken(
         profile_id: profileId,
         token_hash: tokenHash,
         label: "Apple Watch Shortcut",
+        last_used_at: null,
+        window_started_at: null,
+        window_request_count: 0,
       }),
     },
   );

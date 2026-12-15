@@ -9,7 +9,17 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { Camera, Columns2, ImagePlus, Plus, Ruler, Trash2 } from "lucide-react";
+import {
+  Camera,
+  Columns2,
+  Eye,
+  EyeOff,
+  ImagePlus,
+  Lock,
+  Plus,
+  Ruler,
+  Trash2,
+} from "lucide-react";
 import { ipc, MeasurementMetric, ProgressPhoto } from "../../lib/ipc";
 import { cmToIn, inToCm, kgToLb, lbToKg, todayLocalIsoDate } from "../../lib/units";
 import { useSettingsStore } from "../../stores/useSettingsStore";
@@ -534,6 +544,26 @@ function PhotosPanel() {
     null,
   ]);
   const [deletingPhoto, setDeletingPhoto] = useState<ProgressPhoto | null>(null);
+  const [privacyBlur, setPrivacyBlur] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem("ironlog_photos_privacy_blur");
+      return saved === null ? true : saved === "true";
+    } catch {
+      return true;
+    }
+  });
+
+  const togglePrivacyBlur = () => {
+    setPrivacyBlur((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem("ironlog_photos_privacy_blur", String(next));
+      } catch {
+        // ignore storage restrictions
+      }
+      return next;
+    });
+  };
 
   const photosQuery = useQuery({
     queryKey: ["progressPhotos"],
@@ -633,6 +663,32 @@ function PhotosPanel() {
           />
           <button
             type="button"
+            onClick={togglePrivacyBlur}
+            title={
+              privacyBlur
+                ? "Reveal progress photos"
+                : "Blur progress photos for screen privacy"
+            }
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition ${
+              privacyBlur
+                ? "border-amber-500/40 bg-amber-500/10 text-amber-600 hover:bg-amber-500/20 dark:text-amber-400"
+                : "border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-300"
+            }`}
+          >
+            {privacyBlur ? (
+              <>
+                <Eye className="h-3.5 w-3.5" />
+                Reveal Photos
+              </>
+            ) : (
+              <>
+                <EyeOff className="h-3.5 w-3.5" />
+                Hide Photos
+              </>
+            )}
+          </button>
+          <button
+            type="button"
             onClick={() => cameraRef.current?.click()}
             disabled={savePhotoMut.isPending}
             className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-500 md:hidden"
@@ -669,7 +725,11 @@ function PhotosPanel() {
           </div>
           <div className="grid grid-cols-2 gap-4">
             {[leftPhoto, rightPhoto].map((p, idx) => (
-              <ComparePhotoSlot key={p?.id ?? `empty-${idx}`} photo={p} />
+              <ComparePhotoSlot
+                key={p?.id ?? `empty-${idx}`}
+                photo={p}
+                blurred={privacyBlur}
+              />
             ))}
           </div>
         </div>
@@ -678,7 +738,7 @@ function PhotosPanel() {
       {/* Gallery */}
       {photos.length === 0 ? (
         <div className="rounded-xl border border-dashed border-slate-300 p-12 text-center text-sm text-slate-500 dark:border-slate-800">
-          No progress photos yet. Photos are compressed and stored strictly on your local disk—never uploaded.
+          No progress photos yet. EXIF/GPS metadata is stripped automatically before saving, and images are verified with SHA-256 checksums.
         </div>
       ) : (
         <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
@@ -696,14 +756,26 @@ function PhotosPanel() {
                 <button
                   type="button"
                   onClick={() => toggleCompare(p)}
-                  className="block aspect-[3/4] w-full overflow-hidden bg-slate-950"
+                  className="relative block aspect-[3/4] w-full overflow-hidden bg-slate-950"
                 >
                   <img
                     src={p.thumbDataUrl}
                     alt={p.pose}
                     loading="lazy"
-                    className="h-full w-full object-cover transition hover:scale-105"
+                    className={`h-full w-full object-cover transition ${
+                      privacyBlur
+                        ? "scale-110 blur-2xl brightness-75"
+                        : "hover:scale-105"
+                    }`}
                   />
+                  {privacyBlur && (
+                    <span className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-1 text-white/85">
+                      <Lock className="h-5 w-5" />
+                      <span className="text-[10px] font-semibold uppercase tracking-wider">
+                        Privacy Blur
+                      </span>
+                    </span>
+                  )}
                 </button>
                 <div className="flex items-center justify-between px-3 py-2 text-xs">
                   <div>
@@ -742,7 +814,13 @@ function PhotosPanel() {
   );
 }
 
-function ComparePhotoSlot({ photo }: { photo: ProgressPhoto | null }) {
+function ComparePhotoSlot({
+  photo,
+  blurred,
+}: {
+  photo: ProgressPhoto | null;
+  blurred: boolean;
+}) {
   const fullQuery = useQuery({
     queryKey: ["progressPhotoFull", photo?.id],
     queryFn: () => ipc.getPhotoFull(photo!.id),
@@ -754,11 +832,20 @@ function ComparePhotoSlot({ photo }: { photo: ProgressPhoto | null }) {
     <div className="flex flex-col items-center rounded-lg bg-slate-100 p-2 dark:bg-[#0B0E14]">
       {photo ? (
         <>
-          <img
-            src={fullQuery.data ?? photo.thumbDataUrl}
-            alt={photo.pose}
-            className="max-h-80 rounded object-contain"
-          />
+          <div className="relative overflow-hidden rounded">
+            <img
+              src={fullQuery.data ?? photo.thumbDataUrl}
+              alt={photo.pose}
+              className={`max-h-80 rounded object-contain transition ${
+                blurred ? "scale-105 blur-2xl brightness-75" : ""
+              }`}
+            />
+            {blurred && (
+              <span className="pointer-events-none absolute inset-0 flex items-center justify-center text-white/85">
+                <Lock className="h-6 w-6" />
+              </span>
+            )}
+          </div>
           <span className="mt-2 text-xs text-slate-500">
             {photo.recordedAt.slice(0, 10)} · {photo.pose}
           </span>

@@ -7,10 +7,38 @@ yarn-error.log*
 pnpm-debug.log*
 lerna-debug.log*
 
+# Build outputs & dependencies
 node_modules
 dist
 dist-ssr
+src-tauri/target
+src-tauri/gen
+
+# Environment files & local secrets
+.env
+.env.*
+!.env.example
 *.local
+.vault_key
+cloud_sync.json
+
+# Signing certificates, keys & provisioning profiles
+*.pem
+*.key
+*.p12
+*.pfx
+*.cer
+*.crt
+*.mobileprovision
+*.keystore
+*.jks
+
+# Local SQLite databases & backups
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
 
 # Editor directories and files
 .vscode/*

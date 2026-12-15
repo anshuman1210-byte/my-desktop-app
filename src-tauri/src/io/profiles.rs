@@ -10,6 +10,16 @@ use crate::error::{AppError, AppResult};
 
 pub const DEFAULT_PROFILE_ID: &str = "default";
 
+/// Strict allowlist for profile IDs used as directory names under `$APPDATA/profiles/`.
+/// Prevents local or cloud-synced path traversal (`..`, `/`, `\`, NUL, etc.).
+pub fn is_valid_profile_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UserProfile {
@@ -48,13 +58,16 @@ impl ProfilesStore {
             let raw = fs::read_to_string(&registry_path)?;
             let mut parsed = serde_json::from_str::<ProfilesRegistry>(&raw)
                 .unwrap_or_else(|_| Self::default_registry());
+            // Drop any corrupted or tampered profile IDs that could cause path traversal
+            parsed.profiles.retain(|p| is_valid_profile_id(&p.id));
             if parsed.profiles.is_empty() {
                 parsed = Self::default_registry();
             }
-            if !parsed
-                .profiles
-                .iter()
-                .any(|p| p.id == parsed.active_profile_id)
+            if !is_valid_profile_id(&parsed.active_profile_id)
+                || !parsed
+                    .profiles
+                    .iter()
+                    .any(|p| p.id == parsed.active_profile_id)
             {
                 parsed.active_profile_id = parsed.profiles[0].id.clone();
             }
@@ -92,8 +105,9 @@ impl ProfilesStore {
 
     /// Resolves the storage directory for a given profile.
     /// The `"default"` profile uses `$APPDATA` directly so existing data migrates seamlessly.
+    /// Rejects invalid IDs by falling back to `$APPDATA` rather than joining untrusted segments.
     pub fn profile_dir(&self, profile_id: &str) -> PathBuf {
-        if profile_id == DEFAULT_PROFILE_ID {
+        if profile_id == DEFAULT_PROFILE_ID || !is_valid_profile_id(profile_id) {
             self.app_data_dir.clone()
         } else {
             self.app_data_dir.join("profiles").join(profile_id)
@@ -249,7 +263,7 @@ impl ProfilesStore {
         let mut changed = 0usize;
 
         for rp in remote_profiles {
-            if rp.id.trim().is_empty() || rp.name.trim().is_empty() {
+            if !is_valid_profile_id(&rp.id) || rp.name.trim().is_empty() {
                 continue;
             }
             if let Some(existing) = guard.profiles.iter_mut().find(|p| p.id == rp.id) {
@@ -307,6 +321,9 @@ impl ProfilesStore {
     }
 
     pub fn set_active(&self, profile_id: &str) -> AppResult<PathBuf> {
+        if !is_valid_profile_id(profile_id) {
+            return Err(AppError::Validation("Invalid profile identifier".to_string()));
+        }
         let mut guard = self
             .registry
             .lock()
@@ -322,6 +339,9 @@ impl ProfilesStore {
     }
 
     pub fn delete(&self, profile_id: &str) -> AppResult<Option<PathBuf>> {
+        if !is_valid_profile_id(profile_id) {
+            return Err(AppError::Validation("Invalid profile identifier".to_string()));
+        }
         let mut guard = self
             .registry
             .lock()
@@ -342,7 +362,7 @@ impl ProfilesStore {
         guard.profiles.remove(idx);
 
         // Remove isolated profile folder (never delete root $APPDATA if default)
-        if profile_id != DEFAULT_PROFILE_ID {
+        if profile_id != DEFAULT_PROFILE_ID && is_valid_profile_id(profile_id) {
             let dir = self.profile_dir(profile_id);
             let _ = fs::remove_dir_all(dir);
         }
@@ -363,7 +383,64 @@ impl ProfilesStore {
         let tmp_path = path.with_extension("json.tmp");
         let serialized = serde_json::to_string_pretty(registry)?;
         fs::write(&tmp_path, serialized)?;
+        crate::io::restrict_file_permissions(&tmp_path);
         fs::rename(&tmp_path, path)?;
+        crate::io::restrict_file_permissions(path);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn profile_id_validation_blocks_path_traversal() {
+        assert!(is_valid_profile_id("default"));
+        assert!(is_valid_profile_id("prof-0194abc_123"));
+        assert!(!is_valid_profile_id(""));
+        assert!(!is_valid_profile_id(".."));
+        assert!(!is_valid_profile_id("../escape"));
+        assert!(!is_valid_profile_id("foo/bar"));
+        assert!(!is_valid_profile_id("foo\\bar"));
+        assert!(!is_valid_profile_id("bad id"));
+        assert!(!is_valid_profile_id(&"a".repeat(65)));
+    }
+
+    #[test]
+    fn upsert_remote_profiles_ignores_traversal_ids() {
+        let temp_dir = std::env::temp_dir().join(format!("ironlog-prof-test-{}", Uuid::now_v7()));
+        let store = ProfilesStore::load_or_create(&temp_dir).unwrap();
+        let added = store
+            .upsert_remote_profiles(vec![
+                UserProfile {
+                    id: "../../etc".to_string(),
+                    name: "Malicious".to_string(),
+                    avatar_color: "#2563EB".to_string(),
+                    bio: "".to_string(),
+                    training_goal: "hypertrophy".to_string(),
+                    experience_level: "intermediate".to_string(),
+                    weekly_target_workouts: 4,
+                    created_at: Utc::now().to_rfc3339(),
+                    updated_at: Utc::now().to_rfc3339(),
+                },
+                UserProfile {
+                    id: "prof-valid-2".to_string(),
+                    name: "Valid Athlete".to_string(),
+                    avatar_color: "#10B981".to_string(),
+                    bio: "".to_string(),
+                    training_goal: "strength".to_string(),
+                    experience_level: "advanced".to_string(),
+                    weekly_target_workouts: 5,
+                    created_at: Utc::now().to_rfc3339(),
+                    updated_at: Utc::now().to_rfc3339(),
+                },
+            ])
+            .unwrap();
+        assert_eq!(added, 1);
+        let list = store.list().unwrap();
+        assert_eq!(list.profiles.len(), 2);
+        assert!(list.profiles.iter().all(|p| is_valid_profile_id(&p.id)));
+        let _ = fs::remove_dir_all(&temp_dir);
     }
 }
