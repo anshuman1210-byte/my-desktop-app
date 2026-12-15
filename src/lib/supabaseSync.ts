@@ -14,6 +14,13 @@ const MAX_PHOTO_DOWNLOAD_BYTES = 10 * 1024 * 1024; // 10 MB
 // Single-flight lock so concurrent callers never race Supabase rotating refresh tokens
 let inFlightRefresh: Promise<CloudSyncConfig> | null = null;
 
+export class SessionRevokedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "SessionRevokedError";
+  }
+}
+
 export interface AuthSessionResponse {
   access_token?: string;
   refresh_token?: string;
@@ -301,11 +308,29 @@ export async function signInSupabase(
   return ipc.saveSyncConfig(nextConfig);
 }
 
-export async function signOutSupabase(config: CloudSyncConfig): Promise<CloudSyncConfig> {
+export async function signOutSupabase(
+  config: CloudSyncConfig,
+  opts?: { scope?: "local" | "global"; revokeWatchTokenProfileId?: string | null },
+): Promise<CloudSyncConfig> {
+  const scope = opts?.scope ?? "local";
   if (config.supabaseUrl && config.supabaseAnonKey && config.accessToken) {
     try {
       const baseUrl = assertValidSupabaseUrl(config.supabaseUrl);
-      await secureFetch(`${baseUrl}/auth/v1/logout`, {
+      if (scope === "global" && opts?.revokeWatchTokenProfileId && config.userId) {
+        await secureFetch(
+          `${baseUrl}/rest/v1/ironlog_webhook_tokens?user_id=eq.${encodeURIComponent(
+            config.userId,
+          )}&profile_id=eq.${encodeURIComponent(opts.revokeWatchTokenProfileId)}`,
+          {
+            method: "DELETE",
+            headers: {
+              apikey: config.supabaseAnonKey,
+              Authorization: `Bearer ${config.accessToken}`,
+            },
+          },
+        ).catch(() => {});
+      }
+      await secureFetch(`${baseUrl}/auth/v1/logout?scope=${scope}`, {
         method: "POST",
         headers: {
           apikey: config.supabaseAnonKey,
@@ -316,6 +341,7 @@ export async function signOutSupabase(config: CloudSyncConfig): Promise<CloudSyn
       // Clear local session even if offline
     }
   }
+  clearSyncLocalCache();
   return ipc.clearSyncSession();
 }
 
@@ -350,6 +376,13 @@ export async function ensureFreshSession(config: CloudSyncConfig): Promise<Cloud
 
     const data = (await res.json().catch(() => ({}))) as AuthSessionResponse;
     if (!res.ok || !data.access_token) {
+      if (res.status === 400 || res.status === 401) {
+        clearSyncLocalCache();
+        await ipc.clearSyncSession().catch(() => {});
+        throw new SessionRevokedError(
+          "Your cloud session expired or was signed out from another device. Please sign in again.",
+        );
+      }
       throw new Error(
         extractApiError(data, "Supabase session expired. Please sign in again."),
       );
