@@ -7,6 +7,7 @@ import {
   Download,
   FileSpreadsheet,
   HardDrive,
+  Lock,
   Moon,
   RotateCcw,
   ShieldCheck,
@@ -40,6 +41,11 @@ export function SettingsView({ bootstrap }: { bootstrap?: BootstrapInfo }) {
   const [integrityReport, setIntegrityReport] = useState<IntegrityReport | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [restoringBackupName, setRestoringBackupName] = useState<string | null>(null);
+  const [backupPassphrase, setBackupPassphrase] = useState("");
+  const [pendingEncryptedImport, setPendingEncryptedImport] = useState<{
+    filename: string;
+    content: string;
+  } | null>(null);
   const [platesDraft, setPlatesDraft] = useState("");
   const [restDraft, setRestDraft] = useState("90");
   const [barWeightDraft, setBarWeightDraft] = useState("20");
@@ -138,14 +144,20 @@ export function SettingsView({ bootstrap }: { bootstrap?: BootstrapInfo }) {
   });
 
   const exportJsonMut = useMutation({
-    mutationFn: ipc.exportFullJson,
-    onSuccess: async (res) => {
-      const filename = `ironlog-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    mutationFn: (passphrase?: string) => ipc.exportFullJson(passphrase),
+    onSuccess: async (res, passphrase) => {
+      const isEncrypted = Boolean(passphrase?.trim());
+      const filename = isEncrypted
+        ? `ironlog-backup-encrypted-${new Date().toISOString().slice(0, 10)}.json`
+        : `ironlog-backup-${new Date().toISOString().slice(0, 10)}.json`;
       await downloadOrShareTextFile(res.jsonContent, filename, "application/json");
       setErrorMessage(null);
       setStatusMessage(
-        `Exported ${res.workoutCount} workouts, ${res.routineCount} routines, and ${res.measurementCount} measurements to JSON (saved to ${res.savedPath}).`,
+        `${isEncrypted ? "Encrypted & exported" : "Exported"} ${res.workoutCount} workouts, ${res.routineCount} routines, and ${res.measurementCount} measurements to JSON (saved to ${res.savedPath}).`,
       );
+      if (isEncrypted) {
+        setBackupPassphrase("");
+      }
       queryClient.invalidateQueries({ queryKey: ["backups"] });
     },
     onError: (err) => {
@@ -176,12 +188,17 @@ export function SettingsView({ bootstrap }: { bootstrap?: BootstrapInfo }) {
   });
 
   const importJsonMut = useMutation({
-    mutationFn: async (file: File) => {
-      const text = await file.text();
-      return ipc.importFullJson(text);
-    },
+    mutationFn: async ({
+      jsonContent,
+      passphrase,
+    }: {
+      jsonContent: string;
+      passphrase?: string;
+    }) => ipc.importFullJson(jsonContent, passphrase),
     onSuccess: (sum) => {
       setErrorMessage(null);
+      setPendingEncryptedImport(null);
+      setBackupPassphrase("");
       const skippedNote =
         sum.workoutsSkipped > 0 ? ` (${sum.workoutsSkipped} duplicate skipped)` : "";
       setStatusMessage(
@@ -194,6 +211,21 @@ export function SettingsView({ bootstrap }: { bootstrap?: BootstrapInfo }) {
       setErrorMessage(extractErrorMessage(err, "Failed to import JSON backup"));
     },
   });
+
+  const handleSelectJsonImportFile = async (file: File) => {
+    setErrorMessage(null);
+    setStatusMessage(null);
+    const text = await file.text();
+    const looksEncrypted = text.includes('"ironlog-encrypted-v1"');
+    if (looksEncrypted && !backupPassphrase.trim()) {
+      setPendingEncryptedImport({ filename: file.name, content: text });
+      setStatusMessage(
+        `"${file.name}" is encrypted. Enter its passphrase below and click Decrypt & Import.`,
+      );
+      return;
+    }
+    importJsonMut.mutate({ jsonContent: text, passphrase: backupPassphrase });
+  };
 
   const integrityMut = useMutation({
     mutationFn: (repair: boolean) => ipc.runDbIntegrityCheck(repair),
@@ -791,6 +823,47 @@ export function SettingsView({ bootstrap }: { bootstrap?: BootstrapInfo }) {
           </div>
         </div>
 
+        <div className="mt-4 rounded-lg border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-[#0B0E14]">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100">
+                <Lock className="h-3.5 w-3.5 text-blue-500" />
+                Backup Encryption Passphrase (Optional)
+              </div>
+              <p className="mt-0.5 text-[11px] text-slate-500">
+                Enter 8+ chars to encrypt JSON exports with PBKDF2-SHA256 + Encrypt-then-MAC, or
+                leave blank for plain SHA-256-verified JSON.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <input
+                type="password"
+                value={backupPassphrase}
+                onChange={(e) => setBackupPassphrase(e.target.value)}
+                placeholder="Optional passphrase (8+ chars)"
+                autoComplete="new-password"
+                className="w-56 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-[#131822] dark:text-slate-100"
+              />
+              {pendingEncryptedImport && (
+                <button
+                  type="button"
+                  disabled={importJsonMut.isPending || !backupPassphrase.trim()}
+                  onClick={() =>
+                    importJsonMut.mutate({
+                      jsonContent: pendingEncryptedImport.content,
+                      passphrase: backupPassphrase,
+                    })
+                  }
+                  className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-500 disabled:opacity-60"
+                >
+                  <Lock className="h-3.5 w-3.5" />
+                  Decrypt &amp; Import
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+
         <div className="mt-4 flex flex-wrap gap-2.5">
           <button
             onClick={() => sqliteBackupMut.mutate()}
@@ -802,12 +875,16 @@ export function SettingsView({ bootstrap }: { bootstrap?: BootstrapInfo }) {
           </button>
 
           <button
-            onClick={() => exportJsonMut.mutate()}
+            onClick={() => exportJsonMut.mutate(backupPassphrase)}
             disabled={exportJsonMut.isPending}
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
           >
-            <Download className="h-3.5 w-3.5" />
-            Export Full JSON
+            {backupPassphrase.trim() ? (
+              <Lock className="h-3.5 w-3.5 text-blue-500" />
+            ) : (
+              <Download className="h-3.5 w-3.5" />
+            )}
+            {backupPassphrase.trim() ? "Export Encrypted JSON" : "Export Full JSON"}
           </button>
 
           <button
@@ -826,7 +903,7 @@ export function SettingsView({ bootstrap }: { bootstrap?: BootstrapInfo }) {
             className="hidden"
             onChange={(e) => {
               const f = e.target.files?.[0];
-              if (f) importJsonMut.mutate(f);
+              if (f) void handleSelectJsonImportFile(f);
               e.target.value = "";
             }}
           />

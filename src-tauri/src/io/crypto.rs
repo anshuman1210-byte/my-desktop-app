@@ -1,6 +1,8 @@
 use std::fs;
 use std::path::Path;
 
+use serde::{Deserialize, Serialize};
+
 use crate::commands::measurements::{decode_base64, encode_base64};
 use crate::error::{AppError, AppResult};
 
@@ -274,9 +276,148 @@ pub fn open_secret(master_key: &[u8; 32], stored: &str) -> Result<(String, bool)
     Ok((pt, false))
 }
 
+pub const BACKUP_ENVELOPE_FORMAT: &str = "ironlog-encrypted-v1";
+pub const BACKUP_KDF_NAME: &str = "pbkdf2-hmac-sha256";
+pub const PBKDF2_BACKUP_ITERATIONS: u32 = 150_000;
+const MIN_PBKDF2_ITERATIONS: u32 = 10_000;
+const MAX_PBKDF2_ITERATIONS: u32 = 1_000_000;
+
+/// RFC 2898 PBKDF2-HMAC-SHA256 deriving a 32-byte key (1 block, `dkLen = 32`).
+pub fn pbkdf2_hmac_sha256(password: &[u8], salt: &[u8], iterations: u32) -> [u8; 32] {
+    let mut salt_block = Vec::with_capacity(salt.len() + 4);
+    salt_block.extend_from_slice(salt);
+    salt_block.extend_from_slice(&1u32.to_be_bytes());
+
+    let mut u = hmac_sha256(password, &salt_block);
+    let mut out = u;
+    for _ in 1..iterations {
+        u = hmac_sha256(password, &u);
+        for i in 0..32 {
+            out[i] ^= u[i];
+        }
+    }
+    scrub_bytes(&mut u);
+    out
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EncryptedBackupEnvelope {
+    pub format: String,
+    pub kdf: String,
+    pub iterations: u32,
+    pub salt: String,
+    pub payload: String,
+}
+
+pub fn encrypt_backup_json(plaintext_json: &str, passphrase: &str) -> AppResult<String> {
+    encrypt_backup_json_with_iterations(plaintext_json, passphrase, PBKDF2_BACKUP_ITERATIONS)
+}
+
+fn encrypt_backup_json_with_iterations(
+    plaintext_json: &str,
+    passphrase: &str,
+    iterations: u32,
+) -> AppResult<String> {
+    if passphrase.len() < 8 {
+        return Err(AppError::Validation(
+            "Backup encryption passphrase must be at least 8 characters".to_string(),
+        ));
+    }
+    let salt = os_random_bytes::<16>();
+    let mut derived = pbkdf2_hmac_sha256(passphrase.as_bytes(), &salt, iterations);
+    let payload = seal_secret(&derived, plaintext_json);
+    scrub_bytes(&mut derived);
+
+    let envelope = EncryptedBackupEnvelope {
+        format: BACKUP_ENVELOPE_FORMAT.to_string(),
+        kdf: BACKUP_KDF_NAME.to_string(),
+        iterations,
+        salt: encode_base64(&salt),
+        payload,
+    };
+    Ok(serde_json::to_string_pretty(&envelope)?)
+}
+
+pub fn is_encrypted_backup_json(raw: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(raw)
+        .ok()
+        .and_then(|v| v.get("format").and_then(|f| f.as_str()).map(|s| s == BACKUP_ENVELOPE_FORMAT))
+        .unwrap_or(false)
+}
+
+pub fn decrypt_backup_json(raw: &str, passphrase: &str) -> AppResult<String> {
+    if passphrase.is_empty() {
+        return Err(AppError::Validation(
+            "This backup is encrypted. Enter its passphrase to decrypt and import.".to_string(),
+        ));
+    }
+    let envelope: EncryptedBackupEnvelope = serde_json::from_str(raw).map_err(|_| {
+        AppError::Validation("Malformed encrypted backup envelope".to_string())
+    })?;
+    if envelope.format != BACKUP_ENVELOPE_FORMAT || envelope.kdf != BACKUP_KDF_NAME {
+        return Err(AppError::Validation(
+            "Unsupported encrypted backup format or KDF".to_string(),
+        ));
+    }
+    if !(MIN_PBKDF2_ITERATIONS..=MAX_PBKDF2_ITERATIONS).contains(&envelope.iterations) {
+        return Err(AppError::Validation(
+            "Encrypted backup KDF iteration count is outside safe bounds".to_string(),
+        ));
+    }
+    let salt = decode_base64(&envelope.salt)
+        .filter(|s| s.len() == 16)
+        .ok_or_else(|| AppError::Validation("Invalid encrypted backup salt".to_string()))?;
+
+    let mut derived = pbkdf2_hmac_sha256(passphrase.as_bytes(), &salt, envelope.iterations);
+    let opened = open_secret(&derived, &envelope.payload);
+    scrub_bytes(&mut derived);
+
+    match opened {
+        Ok((plaintext, false)) => Ok(plaintext),
+        _ => Err(AppError::Validation(
+            "Incorrect backup passphrase or tampered encrypted backup file.".to_string(),
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pbkdf2_hmac_sha256_matches_known_vectors() {
+        // Known PBKDF2-HMAC-SHA256 vector: password="password", salt="salt", c=1
+        let dk1 = pbkdf2_hmac_sha256(b"password", b"salt", 1);
+        let hex1: String = dk1.iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(
+            hex1,
+            "120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b"
+        );
+
+        // Known PBKDF2-HMAC-SHA256 vector: password="password", salt="salt", c=2
+        let dk2 = pbkdf2_hmac_sha256(b"password", b"salt", 2);
+        let hex2: String = dk2.iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(
+            hex2,
+            "ae4d0c95af6b46d32d0adff928f06dd02a303f8ef3c251dfd6e2d85a95474c43"
+        );
+    }
+
+    #[test]
+    fn encrypted_backup_roundtrip_and_wrong_passphrase_rejected() {
+        let sample = r#"{"schemaVersion":1,"workouts":[{"title":"Push Day"}]}"#;
+        let encrypted =
+            encrypt_backup_json_with_iterations(sample, "StrongPassphrase123!", 10_000).unwrap();
+        assert!(is_encrypted_backup_json(&encrypted));
+        assert!(!encrypted.contains("Push Day"));
+
+        let decrypted = decrypt_backup_json(&encrypted, "StrongPassphrase123!").unwrap();
+        assert_eq!(decrypted, sample);
+
+        assert!(decrypt_backup_json(&encrypted, "WrongPassphrase!").is_err());
+        assert!(decrypt_backup_json(&encrypted, "").is_err());
+    }
 
     #[test]
     fn os_random_bytes_generates_distinct_high_entropy_outputs() {
