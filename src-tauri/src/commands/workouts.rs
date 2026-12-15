@@ -773,8 +773,17 @@ pub fn workout_update_meta(
     notes: Option<String>,
 ) -> AppResult<()> {
     let trimmed = title.trim().to_string();
-    if trimmed.is_empty() {
-        return Err(AppError::Validation("Workout title cannot be empty".to_string()));
+    if trimmed.is_empty() || trimmed.chars().count() > 120 {
+        return Err(AppError::Validation(
+            "Workout title must be between 1 and 120 characters".to_string(),
+        ));
+    }
+    if let Some(ref n) = notes {
+        if n.chars().count() > 4000 {
+            return Err(AppError::Validation(
+                "Workout notes cannot exceed 4000 characters".to_string(),
+            ));
+        }
     }
     let now = Utc::now().to_rfc3339();
     db.with_conn(|conn| {
@@ -1174,36 +1183,44 @@ pub fn workout_upsert_set(
     settings_store: State<'_, SettingsStore>,
     payload: UpsertWorkoutSetPayload,
 ) -> AppResult<WorkoutSetDto> {
+    if !matches!(
+        payload.set_type.as_str(),
+        "normal" | "warmup" | "dropset" | "failure"
+    ) {
+        return Err(AppError::Validation("Invalid set type".to_string()));
+    }
     if let Some(rpe) = payload.rpe {
-        if !(5.0..=10.0).contains(&rpe) {
+        if !rpe.is_finite() || !(5.0..=10.0).contains(&rpe) {
             return Err(AppError::Validation(
-                "RPE must be between 5.0 and 10.0".to_string(),
+                "RPE must be a finite number between 5.0 and 10.0".to_string(),
             ));
         }
     }
     if let Some(w) = payload.weight_kg {
-        if w < 0.0 {
+        if !w.is_finite() || !(0.0..=2000.0).contains(&w) {
             return Err(AppError::Validation(
-                "Weight cannot be negative".to_string(),
+                "Weight must be a finite number between 0 and 2000 kg".to_string(),
             ));
         }
     }
     if let Some(reps) = payload.reps {
-        if reps < 0 {
-            return Err(AppError::Validation("Reps cannot be negative".to_string()));
+        if !(0..=5000).contains(&reps) {
+            return Err(AppError::Validation(
+                "Reps must be between 0 and 5000".to_string(),
+            ));
         }
     }
     if let Some(dur) = payload.duration_seconds {
-        if dur < 0 {
+        if !(0..=86_400).contains(&dur) {
             return Err(AppError::Validation(
-                "Duration cannot be negative".to_string(),
+                "Duration must be between 0 and 86400 seconds".to_string(),
             ));
         }
     }
     if let Some(dist) = payload.distance_meters {
-        if dist < 0.0 {
+        if !dist.is_finite() || !(0.0..=500_000.0).contains(&dist) {
             return Err(AppError::Validation(
-                "Distance cannot be negative".to_string(),
+                "Distance must be a finite number between 0 and 500000 meters".to_string(),
             ));
         }
     }

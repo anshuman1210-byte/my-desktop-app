@@ -135,14 +135,49 @@ pub fn measurement_list_metrics(db: State<'_, Database>) -> AppResult<Vec<Measur
     })
 }
 
+const MAX_METRIC_NAME_CHARS: usize = 80;
+const MAX_CUSTOM_UNIT_CHARS: usize = 24;
+const MAX_MEASUREMENT_NOTES_CHARS: usize = 1000;
+const MAX_MEASUREMENT_VALUE: f64 = 10_000.0;
+
+pub(crate) fn validate_measurement_value(val: f64) -> AppResult<f64> {
+    if !val.is_finite() || val <= 0.0 || val > MAX_MEASUREMENT_VALUE {
+        return Err(AppError::Validation(format!(
+            "Measurement value must be a finite number between 0 and {MAX_MEASUREMENT_VALUE}"
+        )));
+    }
+    Ok(round2(val))
+}
+
 #[tauri::command]
 pub fn measurement_create_metric(
     db: State<'_, Database>,
     payload: CreateMetricPayload,
 ) -> AppResult<MeasurementMetricDto> {
     let name = payload.name.trim().to_string();
-    if name.is_empty() {
-        return Err(AppError::Validation("Metric name is required".to_string()));
+    if name.is_empty() || name.chars().count() > MAX_METRIC_NAME_CHARS {
+        return Err(AppError::Validation(format!(
+            "Metric name must be between 1 and {MAX_METRIC_NAME_CHARS} characters"
+        )));
+    }
+    if !matches!(
+        payload.unit_category.as_str(),
+        "weight" | "length" | "percentage" | "custom"
+    ) {
+        return Err(AppError::Validation(
+            "Invalid measurement unit category".to_string(),
+        ));
+    }
+    let custom_unit = payload
+        .custom_unit
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    if let Some(ref cu) = custom_unit {
+        if cu.chars().count() > MAX_CUSTOM_UNIT_CHARS {
+            return Err(AppError::Validation(format!(
+                "Custom unit cannot exceed {MAX_CUSTOM_UNIT_CHARS} characters"
+            )));
+        }
     }
     let id = format!("custom-{}", Uuid::now_v7());
 
@@ -156,7 +191,7 @@ pub fn measurement_create_metric(
         conn.execute(
             "INSERT INTO measurement_metrics (id, name, unit_category, custom_unit, is_builtin, sort_order)
              VALUES (?1, ?2, ?3, ?4, 0, ?5)",
-            params![id, name, payload.unit_category, payload.custom_unit, next_order],
+            params![id, name, payload.unit_category, custom_unit, next_order],
         )?;
         let _ = crate::commands::sync::set_sync_state(
             conn,
@@ -168,7 +203,7 @@ pub fn measurement_create_metric(
             id,
             name,
             unit_category: payload.unit_category,
-            custom_unit: payload.custom_unit,
+            custom_unit,
             is_builtin: false,
             latest_value_canonical: None,
             latest_recorded_at: None,
@@ -208,10 +243,17 @@ pub fn measurement_log(
     db: State<'_, Database>,
     payload: LogMeasurementPayload,
 ) -> AppResult<String> {
-    if payload.value_canonical <= 0.0 {
-        return Err(AppError::Validation(
-            "Measurement value must be greater than 0".to_string(),
-        ));
+    let value = validate_measurement_value(payload.value_canonical)?;
+    let notes = payload
+        .notes
+        .map(|n| n.trim().to_string())
+        .filter(|n| !n.is_empty());
+    if let Some(ref n) = notes {
+        if n.chars().count() > MAX_MEASUREMENT_NOTES_CHARS {
+            return Err(AppError::Validation(format!(
+                "Measurement notes cannot exceed {MAX_MEASUREMENT_NOTES_CHARS} characters"
+            )));
+        }
     }
     let id = Uuid::now_v7().to_string();
     let now = Utc::now().to_rfc3339();
@@ -224,14 +266,7 @@ pub fn measurement_log(
         conn.execute(
             "INSERT INTO body_measurements (id, metric_id, value_canonical, recorded_at, notes, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![
-                id,
-                payload.metric_id,
-                round2(payload.value_canonical),
-                recorded_at,
-                payload.notes,
-                now
-            ],
+            params![id, payload.metric_id, value, recorded_at, notes, now],
         )?;
         Ok(id)
     })
@@ -393,6 +428,13 @@ pub fn photo_save_base64(
 ) -> AppResult<ProgressPhotoDto> {
     if !matches!(payload.pose.as_str(), "front" | "side" | "back" | "other") {
         return Err(AppError::Validation("Invalid photo pose".to_string()));
+    }
+    if let Some(ref n) = payload.notes {
+        if n.chars().count() > MAX_MEASUREMENT_NOTES_CHARS {
+            return Err(AppError::Validation(format!(
+                "Photo notes cannot exceed {MAX_MEASUREMENT_NOTES_CHARS} characters"
+            )));
+        }
     }
 
     let bytes = decode_base64(&payload.data_base64)
@@ -780,5 +822,16 @@ mod tests {
         assert!(detect_and_validate_image_bytes(svg, MAX_PHOTO_BYTES).is_err());
 
         assert!(detect_and_validate_image_bytes(&jpeg, 8).is_err());
+    }
+
+    #[test]
+    fn measurement_value_validation_rejects_nan_infinity_and_out_of_range() {
+        assert_eq!(validate_measurement_value(78.456).unwrap(), 78.46);
+        assert!(validate_measurement_value(f64::NAN).is_err());
+        assert!(validate_measurement_value(f64::INFINITY).is_err());
+        assert!(validate_measurement_value(f64::NEG_INFINITY).is_err());
+        assert!(validate_measurement_value(0.0).is_err());
+        assert!(validate_measurement_value(-5.0).is_err());
+        assert!(validate_measurement_value(10_001.0).is_err());
     }
 }
