@@ -9,11 +9,14 @@ import {
   CloudOff,
   Database,
   Dumbbell,
+  Keyboard,
+  Moon,
   Play,
   RefreshCw,
   Ruler,
   Search,
   Settings,
+  Sun,
   Timer,
   User,
 } from "lucide-react";
@@ -25,6 +28,7 @@ import { useTimerStore } from "./stores/useTimerStore";
 import { CommandPalette } from "./components/ui/CommandPalette";
 import { PlateCalcModal } from "./components/ui/PlateCalcModal";
 import { ExerciseFormModal } from "./components/ui/ExerciseFormModal";
+import { ShortcutsModal } from "./components/ui/ShortcutsModal";
 import { ToastViewport } from "./components/ui/ToastViewport";
 import { ViewSkeleton } from "./components/ui/ViewSkeleton";
 import { toast } from "./stores/useToastStore";
@@ -86,10 +90,12 @@ export default function App() {
   const queryClient = useQueryClient();
   const [activeNav, setActiveNav] = useState<NavKey>("logger");
   const [showPalette, setShowPalette] = useState(false);
+  const [showShortcuts, setShowShortcuts] = useState(false);
   const [showGlobalPlateCalc, setShowGlobalPlateCalc] = useState(false);
   const [paletteExercise, setPaletteExercise] = useState<Exercise | null>(null);
   const [showProfileMenu, setShowProfileMenu] = useState(false);
   const hydrateSettings = useSettingsStore((s) => s.hydrate);
+  const theme = useSettingsStore((s) => s.settings?.theme ?? "dark");
   const timerSoundEnabled = useSettingsStore(
     (s) => s.settings?.logger.timerSoundEnabled ?? true,
   );
@@ -195,16 +201,57 @@ export default function App() {
     return () => window.clearInterval(id);
   }, [timer.isRunning, timer.tick, timerSoundEnabled, timerDesktopNotification, timerSoundPreset]);
 
+  const toggleTheme = () => {
+    const current = useSettingsStore.getState().settings;
+    if (!current) return;
+    const nextTheme = current.theme === "dark" ? "light" : "dark";
+    void useSettingsStore.getState().save({ ...current, theme: nextTheme });
+    useSyncStore.getState().scheduleSync(queryClient);
+    toast.info(nextTheme === "dark" ? "Switched to Dark Mode" : "Switched to Light Mode");
+  };
+
   useEffect(() => {
+    const isEditable = (target: EventTarget | null): boolean => {
+      if (!(target instanceof HTMLElement)) return false;
+      const tag = target.tagName;
+      return (
+        tag === "INPUT" ||
+        tag === "TEXTAREA" ||
+        tag === "SELECT" ||
+        target.isContentEditable
+      );
+    };
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
+        setShowShortcuts(false);
         setShowPalette((open) => !open);
+        return;
+      }
+      if (e.metaKey || e.ctrlKey || e.altKey || isEditable(e.target)) return;
+      if (e.key === "?") {
+        e.preventDefault();
+        setShowPalette(false);
+        setShowShortcuts((open) => !open);
+        return;
+      }
+      if (
+        !showPalette &&
+        !showShortcuts &&
+        !showGlobalPlateCalc &&
+        !paletteExercise &&
+        e.key >= "1" &&
+        e.key <= String(NAV_ITEMS.length)
+      ) {
+        const idx = Number(e.key) - 1;
+        if (NAV_ITEMS[idx]) {
+          setActiveNav(NAV_ITEMS[idx].key);
+        }
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [showPalette, showShortcuts, showGlobalPlateCalc, paletteExercise]);
 
   const activeWorkout = activeWorkoutQuery.data;
 
@@ -251,13 +298,39 @@ export default function App() {
     <div className="flex h-dvh flex-col overflow-hidden bg-slate-50 text-slate-900 md:flex-row dark:bg-[#0B0E14] dark:text-slate-100">
       {/* Desktop Sidebar */}
       <aside className="hidden w-60 shrink-0 flex-col border-r border-slate-200 bg-white md:flex dark:border-slate-800/80 dark:bg-[#0F131C]">
-        <div className="flex items-center gap-2.5 px-5 py-5">
-          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-blue-600 text-white shadow-sm">
-            <Activity className="h-4 w-4" />
+        <div className="flex items-center justify-between gap-2 px-4 py-4">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-blue-600 text-white shadow-sm">
+              <Activity className="h-4 w-4" />
+            </div>
+            <div>
+              <div className="text-sm font-bold tracking-tight">IronLog</div>
+              <div className="text-[11px] text-slate-500">Local-First Tracker</div>
+            </div>
           </div>
-          <div>
-            <div className="text-sm font-bold tracking-tight">IronLog</div>
-            <div className="text-[11px] text-slate-500">Local-First Tracker</div>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={toggleTheme}
+              title={theme === "dark" ? "Switch to Light Mode" : "Switch to Dark Mode"}
+              aria-label={theme === "dark" ? "Switch to Light Mode" : "Switch to Dark Mode"}
+              className="rounded-lg p-1.5 text-slate-400 transition hover:bg-slate-100 hover:text-amber-500 dark:hover:bg-slate-800 dark:hover:text-amber-400"
+            >
+              {theme === "dark" ? (
+                <Sun className="h-4 w-4" />
+              ) : (
+                <Moon className="h-4 w-4" />
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowShortcuts(true)}
+              title="Keyboard Shortcuts (?)"
+              aria-label="Keyboard Shortcuts"
+              className="rounded-lg p-1.5 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+            >
+              <Keyboard className="h-4 w-4" />
+            </button>
           </div>
         </div>
 
@@ -487,6 +560,18 @@ export default function App() {
             </button>
             <button
               type="button"
+              onClick={toggleTheme}
+              aria-label={theme === "dark" ? "Switch to Light Mode" : "Switch to Dark Mode"}
+              className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-600 active:bg-slate-200 dark:border-slate-800 dark:bg-[#0B0E14] dark:text-amber-400"
+            >
+              {theme === "dark" ? (
+                <Sun className="h-4 w-4" />
+              ) : (
+                <Moon className="h-4 w-4" />
+              )}
+            </button>
+            <button
+              type="button"
               onClick={() => setActiveNav("profile")}
               aria-label="Profile"
               className={`flex h-9 items-center gap-1.5 rounded-lg border px-2 transition ${
@@ -626,6 +711,10 @@ export default function App() {
 
       {showGlobalPlateCalc && (
         <PlateCalcModal onClose={() => setShowGlobalPlateCalc(false)} />
+      )}
+
+      {showShortcuts && (
+        <ShortcutsModal onClose={() => setShowShortcuts(false)} />
       )}
 
       {paletteExercise && (

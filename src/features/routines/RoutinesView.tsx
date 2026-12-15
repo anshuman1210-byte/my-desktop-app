@@ -1,10 +1,12 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowDown,
   ArrowUp,
+  CalendarDays,
   Check,
   ClipboardList,
+  Clock,
   Copy,
   Download,
   Edit3,
@@ -15,6 +17,7 @@ import {
   Play,
   Plus,
   Save,
+  Search,
   Share2,
   Sparkles,
   Trash2,
@@ -54,6 +57,7 @@ import {
 } from "../../lib/programTemplates";
 import { useSettingsStore } from "../../stores/useSettingsStore";
 import { useSyncStore } from "../../stores/useSyncStore";
+import { toast } from "../../stores/useToastStore";
 import { ExercisePickerModal } from "../../components/ui/ExercisePickerModal";
 import { ConfirmDialog } from "../../components/ui/ConfirmDialog";
 
@@ -74,6 +78,7 @@ export function RoutinesView({
   const settings = useSettingsStore((s) => s.settings);
   const saveSettings = useSettingsStore((s) => s.save);
   const [selectedFolder, setSelectedFolder] = useState<string | "all">("all");
+  const [searchQuery, setSearchQuery] = useState("");
   const [editingRoutine, setEditingRoutine] = useState<RoutineDetail | "new" | null>(
     null,
   );
@@ -107,21 +112,23 @@ export function RoutinesView({
 
   const createFolderMut = useMutation({
     mutationFn: (name: string) => ipc.upsertRoutineFolder(null, name),
-    onSuccess: () => {
+    onSuccess: (_data, name) => {
       queryClient.invalidateQueries({ queryKey: ["routines"] });
       setNewFolderName("");
       setShowFolderInput(false);
       useSyncStore.getState().scheduleSync(queryClient);
+      toast.success(`Folder "${name}" created`);
     },
   });
 
   const renameFolderMut = useMutation({
     mutationFn: ({ id, name }: { id: string; name: string }) =>
       ipc.upsertRoutineFolder(id, name),
-    onSuccess: () => {
+    onSuccess: (_data, vars) => {
       queryClient.invalidateQueries({ queryKey: ["routines"] });
       setRenamingFolder(null);
       useSyncStore.getState().scheduleSync(queryClient);
+      toast.success(`Folder renamed to "${vars.name}"`);
     },
   });
 
@@ -131,26 +138,31 @@ export function RoutinesView({
       queryClient.invalidateQueries({ queryKey: ["routines"] });
       queryClient.invalidateQueries({ queryKey: ["bootstrap"] });
       useSyncStore.getState().scheduleSync(queryClient);
+      toast.success("Routine duplicated");
     },
   });
 
   const deleteFolderMut = useMutation({
     mutationFn: ipc.deleteRoutineFolder,
     onSuccess: () => {
+      const deletedName = confirmDelete?.name;
       queryClient.invalidateQueries({ queryKey: ["routines"] });
       setSelectedFolder("all");
       setConfirmDelete(null);
       useSyncStore.getState().scheduleSync(queryClient);
+      toast.info(deletedName ? `Folder "${deletedName}" deleted` : "Folder deleted");
     },
   });
 
   const deleteRoutineMut = useMutation({
     mutationFn: ipc.deleteRoutine,
     onSuccess: () => {
+      const deletedName = confirmDelete?.name;
       queryClient.invalidateQueries({ queryKey: ["routines"] });
       queryClient.invalidateQueries({ queryKey: ["bootstrap"] });
       setConfirmDelete(null);
       useSyncStore.getState().scheduleSync(queryClient);
+      toast.info(deletedName ? `Routine "${deletedName}" deleted` : "Routine deleted");
     },
   });
 
@@ -161,11 +173,16 @@ export function RoutinesView({
 
   const weeklySchedule = settings?.weeklySchedule ?? {};
 
-  const toggleRoutineDay = async (routineId: string, dayIndex: number) => {
+  const toggleRoutineDay = async (
+    routineId: string,
+    routineName: string,
+    dayIndex: number,
+  ) => {
     if (!settings) return;
     const key = String(dayIndex);
     const current = weeklySchedule[key] ?? [];
-    const nextDayList = current.includes(routineId)
+    const wasScheduled = current.includes(routineId);
+    const nextDayList = wasScheduled
       ? current.filter((id) => id !== routineId)
       : [...current, routineId];
     const nextSchedule: Record<string, string[]> = {
@@ -177,6 +194,12 @@ export function RoutinesView({
     }
     await saveSettings({ ...settings, weeklySchedule: nextSchedule });
     useSyncStore.getState().scheduleSync(queryClient);
+    const dayLabel = WEEKDAYS.find((d) => d.dayIndex === dayIndex)?.short ?? "day";
+    toast.info(
+      wasScheduled
+        ? `Removed "${routineName}" from ${dayLabel}`
+        : `Scheduled "${routineName}" on ${dayLabel}`,
+    );
   };
 
   const handleInstallProgram = async (program: ProgramTemplate) => {
@@ -202,6 +225,7 @@ export function RoutinesView({
       setSelectedFolder(folder.id);
       setShowTemplates(false);
       useSyncStore.getState().scheduleSync(queryClient);
+      toast.success(`Installed "${program.name}" (${program.routines.length} routines)`);
     } finally {
       setInstallingProgramId(null);
     }
@@ -236,12 +260,31 @@ export function RoutinesView({
       useSyncStore.getState().scheduleSync(queryClient);
       setImportText("");
       setShowImportModal(false);
+      toast.success(`Imported routine "${payload.name}"`);
     } catch (err) {
       setImportError(extractErrorMessage(err, "Could not import routine"));
     } finally {
       setImportBusy(false);
     }
   };
+
+  const allRoutines = treeQuery.data?.routines ?? [];
+  const routineById = useMemo(() => {
+    const map = new Map<string, (typeof allRoutines)[number]>();
+    for (const r of allRoutines) {
+      map.set(r.id, r);
+    }
+    return map;
+  }, [allRoutines]);
+
+  const scheduledDaysCount = useMemo(() => {
+    return WEEKDAYS.filter((d) => {
+      const ids = weeklySchedule[String(d.dayIndex)] ?? [];
+      return ids.some((id) => routineById.has(id));
+    }).length;
+  }, [weeklySchedule, routineById]);
+
+  const todayDayIndex = new Date().getDay();
 
   if (editingRoutine) {
     return (
@@ -255,15 +298,22 @@ export function RoutinesView({
           queryClient.invalidateQueries({ queryKey: ["bootstrap"] });
           setEditingRoutine(null);
           useSyncStore.getState().scheduleSync(queryClient);
+          toast.success("Routine saved");
         }}
       />
     );
   }
 
   const folders = treeQuery.data?.folders ?? [];
-  const routines = (treeQuery.data?.routines ?? []).filter((r) =>
-    selectedFolder === "all" ? true : r.folderId === selectedFolder,
-  );
+  const normalizedSearch = searchQuery.trim().toLowerCase();
+  const routines = allRoutines.filter((r) => {
+    if (selectedFolder !== "all" && r.folderId !== selectedFolder) return false;
+    if (!normalizedSearch) return true;
+    return (
+      r.name.toLowerCase().includes(normalizedSearch) ||
+      r.exerciseNames.some((ex) => ex.toLowerCase().includes(normalizedSearch))
+    );
+  });
 
   return (
     <div className="flex h-full flex-col gap-5">
@@ -312,18 +362,92 @@ export function RoutinesView({
         </div>
       </div>
 
-      {/* Folder Pills */}
-      <div className="flex flex-wrap items-center gap-2">
-        <button
-          onClick={() => setSelectedFolder("all")}
-          className={`rounded-lg px-3 py-1.5 text-xs font-medium transition ${
-            selectedFolder === "all"
-              ? "bg-blue-600 text-white"
-              : "bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300"
-          }`}
-        >
-          All Routines ({treeQuery.data?.routines.length ?? 0})
-        </button>
+      {/* 7-Day Weekly Split Overview Strip */}
+      {allRoutines.length > 0 && (
+        <section className="rounded-xl border border-slate-200 bg-white p-3.5 dark:border-slate-800/80 dark:bg-[#131822]">
+          <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <CalendarDays className="h-4 w-4 text-blue-500" />
+              <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+                Weekly Split
+              </h2>
+            </div>
+            <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+              {scheduledDaysCount > 0
+                ? `${scheduledDaysCount} training ${scheduledDaysCount === 1 ? "day" : "days"} / week`
+                : "Assign days below to map your weekly split"}
+            </span>
+          </div>
+          <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4 lg:grid-cols-7">
+            {WEEKDAYS.map((day) => {
+              const isToday = day.dayIndex === todayDayIndex;
+              const scheduled = (weeklySchedule[String(day.dayIndex)] ?? [])
+                .map((id) => routineById.get(id))
+                .filter((r): r is NonNullable<typeof r> => Boolean(r));
+              return (
+                <div
+                  key={day.dayIndex}
+                  className={`flex min-h-[62px] flex-col rounded-lg border px-2.5 py-2 transition ${
+                    isToday
+                      ? "border-blue-500/60 bg-blue-500/[0.06] dark:bg-blue-500/10"
+                      : "border-slate-100 bg-slate-50/70 dark:border-slate-800/70 dark:bg-[#0B0E14]/60"
+                  }`}
+                >
+                  <div className="flex items-center justify-between">
+                    <span
+                      className={`text-[11px] font-bold uppercase tracking-wider ${
+                        isToday
+                          ? "text-blue-600 dark:text-blue-400"
+                          : "text-slate-500 dark:text-slate-400"
+                      }`}
+                    >
+                      {day.short}
+                    </span>
+                    {isToday && (
+                      <span className="rounded bg-blue-600 px-1.5 py-0.5 text-[9px] font-bold uppercase text-white">
+                        Today
+                      </span>
+                    )}
+                  </div>
+                  <div className="mt-1.5 flex flex-1 flex-col gap-1">
+                    {scheduled.length === 0 ? (
+                      <span className="text-[11px] text-slate-400 dark:text-slate-600">
+                        Rest
+                      </span>
+                    ) : (
+                      scheduled.map((r) => (
+                        <button
+                          key={r.id}
+                          type="button"
+                          onClick={() => onStartWorkout(r.id, false)}
+                          title={`Start "${r.name}"`}
+                          className="truncate rounded-md bg-blue-500/15 px-1.5 py-0.5 text-left text-[11px] font-medium text-blue-700 transition hover:bg-blue-600 hover:text-white dark:text-blue-300 dark:hover:bg-blue-600 dark:hover:text-white"
+                        >
+                          {r.name}
+                        </button>
+                      ))
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {/* Folder Pills + Routine Search */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            onClick={() => setSelectedFolder("all")}
+            className={`rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+              selectedFolder === "all"
+                ? "bg-blue-600 text-white"
+                : "bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300"
+            }`}
+          >
+            All Routines ({allRoutines.length})
+          </button>
 
         {folders.map((folder) =>
           renamingFolder?.id === folder.id ? (
@@ -423,10 +547,56 @@ export function RoutinesView({
             </button>
           </form>
         )}
+        </div>
+
+        {allRoutines.length > 0 && (
+          <div className="relative w-full sm:w-64">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Filter routines or exercises..."
+              className="w-full rounded-lg border border-slate-200 bg-white py-1.5 pl-8 pr-7 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none dark:border-slate-800 dark:bg-[#131822] dark:text-slate-100"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery("")}
+                aria-label="Clear routine search"
+                className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Routine Cards Grid */}
       {routines.length === 0 ? (
+        normalizedSearch ? (
+          <div className="flex flex-1 flex-col items-center justify-center rounded-2xl border border-dashed border-slate-300 p-10 text-center dark:border-slate-800">
+            <Search className="h-8 w-8 text-slate-400" />
+            <h3 className="mt-3 text-base font-semibold text-slate-800 dark:text-slate-200">
+              No routines match "{searchQuery.trim()}"
+            </h3>
+            <p className="mt-1 text-xs text-slate-500">
+              Try a different keyword or switch back to All Routines.
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                setSearchQuery("");
+                setSelectedFolder("all");
+              }}
+              className="mt-4 inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+            >
+              <X className="h-3.5 w-3.5" />
+              Clear Search
+            </button>
+          </div>
+        ) : (
         <div className="flex flex-1 flex-col items-center justify-center rounded-2xl border border-dashed border-slate-300 p-12 text-center dark:border-slate-800">
           <ClipboardList className="h-9 w-9 text-slate-400" />
           <h3 className="mt-3 text-base font-semibold text-slate-800 dark:text-slate-200">
@@ -452,9 +622,12 @@ export function RoutinesView({
             </button>
           </div>
         </div>
+        )
       ) : (
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
-          {routines.map((routine) => (
+          {routines.map((routine) => {
+            const estMinutes = Math.max(10, Math.round(routine.totalSets * 2.5));
+            return (
             <div
               key={routine.id}
               className="flex flex-col justify-between rounded-xl border border-slate-200 bg-white p-5 transition hover:border-blue-500/40 dark:border-slate-800/80 dark:bg-[#131822]"
@@ -465,9 +638,15 @@ export function RoutinesView({
                     <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
                       {routine.name}
                     </h3>
-                    <p className="mt-0.5 text-xs text-slate-500">
-                      {routine.exerciseNames.length} exercises · {routine.totalSets} sets
-                    </p>
+                    <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
+                      <span>
+                        {routine.exerciseNames.length} exercises · {routine.totalSets} sets
+                      </span>
+                      <span className="inline-flex items-center gap-0.5 rounded-md bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                        <Clock className="h-3 w-3 text-blue-500" />
+                        ~{estMinutes}m
+                      </span>
+                    </div>
                   </div>
                   <div className="flex items-center gap-1">
                     <button
@@ -536,7 +715,9 @@ export function RoutinesView({
                         <button
                           key={d.dayIndex}
                           type="button"
-                          onClick={() => void toggleRoutineDay(routine.id, d.dayIndex)}
+                          onClick={() =>
+                            void toggleRoutineDay(routine.id, routine.name, d.dayIndex)
+                          }
                           title={`Schedule ${routine.name} on ${d.short}`}
                           className={`flex h-6 w-6 items-center justify-center rounded-md text-[10px] font-bold transition ${
                             activeDay
@@ -570,7 +751,8 @@ export function RoutinesView({
                 </button>
               </div>
             </div>
-          ))}
+            );
+          })}
         </div>
       )}
 
@@ -635,6 +817,7 @@ export function RoutinesView({
                   try {
                     await navigator.clipboard.writeText(sharingRoutine.code);
                     setSharingRoutine((prev) => (prev ? { ...prev, copied: true } : null));
+                    toast.success("Routine share code copied to clipboard");
                     window.setTimeout(() => {
                       setSharingRoutine((prev) => (prev ? { ...prev, copied: false } : null));
                     }, 1800);

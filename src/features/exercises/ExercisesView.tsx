@@ -1,6 +1,18 @@
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Dumbbell, Edit3, Info, Plus, Search, Trash2, X } from "lucide-react";
+import {
+  Dumbbell,
+  Edit3,
+  History,
+  Info,
+  LayoutGrid,
+  List,
+  Plus,
+  Search,
+  Sparkles,
+  Trash2,
+  X,
+} from "lucide-react";
 import {
   CreateCustomExercisePayload,
   EquipmentType,
@@ -10,12 +22,18 @@ import {
   UpdateExercisePayload,
 } from "../../lib/ipc";
 import { extractErrorMessage, formatEquipment, formatExerciseType } from "../../lib/units";
+import { useSettingsStore } from "../../stores/useSettingsStore";
 import { useSyncStore } from "../../stores/useSyncStore";
+import { toast } from "../../stores/useToastStore";
 import { ConfirmDialog } from "../../components/ui/ConfirmDialog";
 import {
   ExerciseFormModal,
   ExerciseThumb,
 } from "../../components/ui/ExerciseFormModal";
+import {
+  ExerciseHistoryModal,
+  ExerciseHistoryTarget,
+} from "../../components/ui/ExerciseHistoryModal";
 
 const EQUIPMENT_OPTIONS: EquipmentType[] = [
   "barbell",
@@ -51,22 +69,29 @@ const SPLIT_CATEGORIES: { value: string; label: string }[] = [
 
 export function ExercisesView() {
   const queryClient = useQueryClient();
+  const weightUnit = useSettingsStore((s) => s.settings?.units.weight ?? "kg");
+  const distanceUnit = useSettingsStore((s) => s.settings?.units.distance ?? "km");
   const [query, setQuery] = useState("");
   const [regionFilter, setRegionFilter] = useState("");
   const [muscleFilter, setMuscleFilter] = useState("");
   const [equipmentFilter, setEquipmentFilter] = useState("");
+  const [customOnly, setCustomOnly] = useState(false);
+  const [viewMode, setViewMode] = useState<"comfortable" | "compact">("comfortable");
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [editingExercise, setEditingExercise] = useState<Exercise | null>(null);
   const [deletingExercise, setDeletingExercise] = useState<Exercise | null>(null);
   const [selectedExercise, setSelectedExercise] = useState<Exercise | null>(null);
+  const [historyTarget, setHistoryTarget] = useState<ExerciseHistoryTarget | null>(null);
 
   const archiveMut = useMutation({
     mutationFn: (exerciseId: string) => ipc.archiveExercise(exerciseId),
     onSuccess: () => {
+      const removedName = deletingExercise?.name;
       setDeletingExercise(null);
       queryClient.invalidateQueries({ queryKey: ["exercises"] });
       queryClient.invalidateQueries({ queryKey: ["bootstrap"] });
       useSyncStore.getState().scheduleSync(queryClient);
+      toast.info(removedName ? `Removed "${removedName}"` : "Custom exercise removed");
     },
   });
 
@@ -108,12 +133,36 @@ export function ExercisesView() {
   }, [musclesQuery.data, regionFilter]);
 
   const filteredExercises = useMemo(() => {
-    const list = exercisesQuery.data ?? [];
+    let list = exercisesQuery.data ?? [];
+    if (customOnly) {
+      list = list.filter((ex) => ex.isCustom);
+    }
     if (!regionFilter) return list;
     return list.filter((ex) =>
       ex.primaryMuscles.some((mgId) => muscleRegionMap.get(mgId) === regionFilter),
     );
-  }, [exercisesQuery.data, regionFilter, muscleRegionMap]);
+  }, [exercisesQuery.data, customOnly, regionFilter, muscleRegionMap]);
+
+  const hasActiveFilters = Boolean(
+    query.trim() || regionFilter || muscleFilter || equipmentFilter || customOnly,
+  );
+
+  const clearFilters = () => {
+    setQuery("");
+    setRegionFilter("");
+    setMuscleFilter("");
+    setEquipmentFilter("");
+    setCustomOnly(false);
+  };
+
+  const openHistory = (ex: Exercise) => {
+    setHistoryTarget({
+      exerciseId: ex.id,
+      exerciseName: ex.name,
+      exerciseType: ex.exerciseType,
+      unit: ex.weightUnitOverride ?? weightUnit,
+    });
+  };
 
   const handleSelectRegion = (nextRegion: string) => {
     setRegionFilter(nextRegion);
@@ -149,25 +198,83 @@ export function ExercisesView() {
         </button>
       </div>
 
-      {/* Push / Pull / Legs Category Pills */}
-      <div className="flex flex-wrap items-center gap-1.5">
-        {SPLIT_CATEGORIES.map((cat) => {
-          const active = regionFilter === cat.value;
-          return (
+      {/* Push / Pull / Legs Category Pills + Custom Only + View Mode */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {SPLIT_CATEGORIES.map((cat) => {
+            const active = regionFilter === cat.value;
+            return (
+              <button
+                key={cat.label}
+                type="button"
+                onClick={() => handleSelectRegion(cat.value)}
+                className={`rounded-full px-3 py-1 text-xs font-semibold transition ${
+                  active
+                    ? "bg-blue-600 text-white shadow-xs"
+                    : "border border-slate-200 bg-white text-slate-600 hover:border-blue-500/40 hover:text-slate-900 dark:border-slate-800 dark:bg-[#131822] dark:text-slate-300 dark:hover:text-white"
+                }`}
+              >
+                {cat.label}
+              </button>
+            );
+          })}
+
+          <button
+            type="button"
+            onClick={() => setCustomOnly((prev) => !prev)}
+            className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs font-semibold transition ${
+              customOnly
+                ? "bg-violet-600 text-white shadow-xs"
+                : "border border-slate-200 bg-white text-slate-600 hover:border-violet-500/40 hover:text-violet-600 dark:border-slate-800 dark:bg-[#131822] dark:text-slate-300 dark:hover:text-violet-400"
+            }`}
+          >
+            <Sparkles className="h-3 w-3" />
+            Custom Only
+          </button>
+
+          {hasActiveFilters && (
             <button
-              key={cat.label}
               type="button"
-              onClick={() => handleSelectRegion(cat.value)}
-              className={`rounded-full px-3 py-1 text-xs font-semibold transition ${
-                active
-                  ? "bg-blue-600 text-white shadow-xs"
-                  : "border border-slate-200 bg-white text-slate-600 hover:border-blue-500/40 hover:text-slate-900 dark:border-slate-800 dark:bg-[#131822] dark:text-slate-300 dark:hover:text-white"
-              }`}
+              onClick={clearFilters}
+              className="inline-flex items-center gap-1 rounded-full border border-rose-500/30 bg-rose-500/10 px-2.5 py-1 text-xs font-medium text-rose-600 transition hover:bg-rose-500/20 dark:text-rose-400"
             >
-              {cat.label}
+              <X className="h-3 w-3" />
+              Clear
             </button>
-          );
-        })}
+          )}
+        </div>
+
+        {/* Density Toggle */}
+        <div className="inline-flex items-center rounded-lg border border-slate-200 bg-white p-0.5 dark:border-slate-800 dark:bg-[#131822]">
+          <button
+            type="button"
+            onClick={() => setViewMode("comfortable")}
+            title="Comfortable list view"
+            aria-label="Comfortable list view"
+            className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition ${
+              viewMode === "comfortable"
+                ? "bg-blue-600 text-white shadow-xs"
+                : "text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
+            }`}
+          >
+            <LayoutGrid className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Detailed</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setViewMode("compact")}
+            title="Compact list view"
+            aria-label="Compact list view"
+            className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition ${
+              viewMode === "compact"
+                ? "bg-blue-600 text-white shadow-xs"
+                : "text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
+            }`}
+          >
+            <List className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Compact</span>
+          </button>
+        </div>
       </div>
 
       {/* Filter Bar */}
@@ -179,8 +286,18 @@ export function ExercisesView() {
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Search exercises (e.g. Bench Press, Squat, Row)..."
-            className="w-full rounded-lg border border-slate-200 bg-white py-2 pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none dark:border-slate-800 dark:bg-[#131822] dark:text-slate-100"
+            className="w-full rounded-lg border border-slate-200 bg-white py-2 pl-9 pr-8 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none dark:border-slate-800 dark:bg-[#131822] dark:text-slate-100"
           />
+          {query && (
+            <button
+              type="button"
+              onClick={() => setQuery("")}
+              aria-label="Clear search"
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
         </div>
 
         <select
@@ -223,7 +340,7 @@ export function ExercisesView() {
             Failed to query SQLite exercise catalog.
           </div>
         ) : filteredExercises.length === 0 ? (
-          <div className="flex flex-col items-center justify-center gap-2 p-12 text-center">
+          <div className="flex flex-col items-center justify-center gap-2.5 p-12 text-center">
             <Dumbbell className="h-8 w-8 text-slate-500" />
             <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
               No matching exercises found
@@ -231,114 +348,160 @@ export function ExercisesView() {
             <p className="text-xs text-slate-500">
               Adjust your filters or add a custom exercise.
             </p>
+            {hasActiveFilters && (
+              <button
+                type="button"
+                onClick={clearFilters}
+                className="mt-1 inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+              >
+                <X className="h-3.5 w-3.5" />
+                Clear all filters
+              </button>
+            )}
           </div>
         ) : (
           <ul className="divide-y divide-slate-100 dark:divide-slate-800/70">
-            {filteredExercises.map((ex) => (
-              <li
-                key={ex.id}
-                onClick={() => setSelectedExercise(ex)}
-                className="flex cursor-pointer flex-wrap items-center justify-between gap-3 px-4 py-3 transition hover:bg-slate-50 dark:hover:bg-slate-800/40"
-              >
-                <div className="flex min-w-0 items-center gap-3">
-                  <ExerciseThumb
-                    exerciseId={ex.id}
-                    exerciseName={ex.name}
-                    size="md"
-                  />
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span className="truncate font-medium text-slate-900 dark:text-slate-100">
-                        {ex.name}
-                      </span>
-                      {ex.isCustom && (
-                        <span className="rounded bg-violet-500/15 px-1.5 py-0.5 text-[11px] font-medium text-violet-400">
-                          Custom
+            {filteredExercises.map((ex) => {
+              const isCompact = viewMode === "compact";
+              return (
+                <li
+                  key={ex.id}
+                  onClick={() => setSelectedExercise(ex)}
+                  className={`flex cursor-pointer flex-wrap items-center justify-between gap-2 transition hover:bg-slate-50 dark:hover:bg-slate-800/40 ${
+                    isCompact ? "px-3 py-2" : "gap-3 px-4 py-3"
+                  }`}
+                >
+                  <div className="flex min-w-0 items-center gap-3">
+                    <ExerciseThumb
+                      exerciseId={ex.id}
+                      exerciseName={ex.name}
+                      size={isCompact ? "sm" : "md"}
+                    />
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={`truncate font-medium text-slate-900 dark:text-slate-100 ${
+                            isCompact ? "text-sm" : ""
+                          }`}
+                        >
+                          {ex.name}
                         </span>
-                      )}
-                      {ex.weightUnitOverride && (
-                        <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-slate-600 dark:bg-slate-800 dark:text-slate-300">
-                          {ex.weightUnitOverride}
-                        </span>
-                      )}
-                    </div>
-                    <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
-                      <span>{formatEquipment(ex.equipment)}</span>
-                      <span>•</span>
-                      <span>{formatExerciseType(ex.exerciseType)}</span>
-                      {ex.defaultRestSec && (
-                        <>
-                          <span>•</span>
-                          <span>{ex.defaultRestSec}s rest</span>
-                        </>
-                      )}
+                        {ex.isCustom && (
+                          <span className="rounded bg-violet-500/15 px-1.5 py-0.5 text-[11px] font-medium text-violet-400">
+                            Custom
+                          </span>
+                        )}
+                        {ex.weightUnitOverride && (
+                          <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                            {ex.weightUnitOverride}
+                          </span>
+                        )}
+                      </div>
+                      <div
+                        className={`flex flex-wrap items-center gap-1.5 text-slate-500 dark:text-slate-400 ${
+                          isCompact ? "mt-0.5 text-[11px]" : "mt-1 text-xs"
+                        }`}
+                      >
+                        <span>{formatEquipment(ex.equipment)}</span>
+                        <span>•</span>
+                        <span>{formatExerciseType(ex.exerciseType)}</span>
+                        {ex.defaultRestSec && !isCompact && (
+                          <>
+                            <span>•</span>
+                            <span>{ex.defaultRestSec}s rest</span>
+                          </>
+                        )}
+                      </div>
                     </div>
                   </div>
-                </div>
 
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {ex.primaryMuscles.map((mgId) => (
-                    <span
-                      key={`p-${mgId}`}
-                      className="rounded-md bg-blue-500/15 px-2 py-0.5 text-xs font-medium text-blue-600 dark:text-blue-400"
-                    >
-                      {muscleNameMap.get(mgId) ?? mgId}
-                    </span>
-                  ))}
-                  {ex.secondaryMuscles.map((mgId) => (
-                    <span
-                      key={`s-${mgId}`}
-                      className="rounded-md bg-slate-100 px-2 py-0.5 text-xs text-slate-600 dark:bg-slate-800 dark:text-slate-400"
-                    >
-                      {muscleNameMap.get(mgId) ?? mgId}
-                    </span>
-                  ))}
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setSelectedExercise(ex);
-                    }}
-                    title="View movement GIF & form cues"
-                    className="ml-1 inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-1 text-xs font-medium text-slate-600 transition hover:border-blue-500/60 hover:text-blue-600 dark:border-slate-700 dark:text-slate-300 dark:hover:text-blue-400"
-                  >
-                    <Info className="h-3.5 w-3.5" />
-                    Form
-                  </button>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setEditingExercise(ex);
-                    }}
-                    title={
-                      ex.isCustom
-                        ? "Edit custom exercise"
-                        : "Customize default rest & weight unit override"
-                    }
-                    className="rounded-md p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
-                  >
-                    <Edit3 className="h-3.5 w-3.5" />
-                  </button>
-                  {ex.isCustom && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {(isCompact ? ex.primaryMuscles.slice(0, 2) : ex.primaryMuscles).map(
+                      (mgId) => (
+                        <span
+                          key={`p-${mgId}`}
+                          className="rounded-md bg-blue-500/15 px-2 py-0.5 text-xs font-medium text-blue-600 dark:text-blue-400"
+                        >
+                          {muscleNameMap.get(mgId) ?? mgId}
+                        </span>
+                      ),
+                    )}
+                    {!isCompact &&
+                      ex.secondaryMuscles.map((mgId) => (
+                        <span
+                          key={`s-${mgId}`}
+                          className="rounded-md bg-slate-100 px-2 py-0.5 text-xs text-slate-600 dark:bg-slate-800 dark:text-slate-400"
+                        >
+                          {muscleNameMap.get(mgId) ?? mgId}
+                        </span>
+                      ))}
                     <button
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation();
-                        setDeletingExercise(ex);
+                        openHistory(ex);
                       }}
-                      title="Delete or archive custom exercise"
-                      className="rounded-md p-1.5 text-slate-400 hover:bg-rose-500/10 hover:text-rose-500"
+                      title="View exercise session history & rep-max table"
+                      className="ml-1 inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-1 text-xs font-medium text-slate-600 transition hover:border-emerald-500/60 hover:text-emerald-600 dark:border-slate-700 dark:text-slate-300 dark:hover:text-emerald-400"
                     >
-                      <Trash2 className="h-3.5 w-3.5" />
+                      <History className="h-3.5 w-3.5" />
+                      {!isCompact && "History"}
                     </button>
-                  )}
-                </div>
-              </li>
-            ))}
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setSelectedExercise(ex);
+                      }}
+                      title="View movement GIF & form cues"
+                      className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-1 text-xs font-medium text-slate-600 transition hover:border-blue-500/60 hover:text-blue-600 dark:border-slate-700 dark:text-slate-300 dark:hover:text-blue-400"
+                    >
+                      <Info className="h-3.5 w-3.5" />
+                      {!isCompact && "Form"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setEditingExercise(ex);
+                      }}
+                      title={
+                        ex.isCustom
+                          ? "Edit custom exercise"
+                          : "Customize default rest & weight unit override"
+                      }
+                      className="rounded-md p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                    >
+                      <Edit3 className="h-3.5 w-3.5" />
+                    </button>
+                    {ex.isCustom && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setDeletingExercise(ex);
+                        }}
+                        title="Delete or archive custom exercise"
+                        className="rounded-md p-1.5 text-slate-400 hover:bg-rose-500/10 hover:text-rose-500"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </li>
+              );
+            })}
           </ul>
         )}
       </div>
+
+      {historyTarget && (
+        <ExerciseHistoryModal
+          target={historyTarget}
+          distanceUnit={distanceUnit}
+          onClose={() => setHistoryTarget(null)}
+        />
+      )}
 
       {selectedExercise && (
         <ExerciseFormModal
@@ -357,6 +520,7 @@ export function ExercisesView() {
             setEditingExercise(null);
           }}
           onSaved={() => {
+            const wasEdit = Boolean(editingExercise);
             queryClient.invalidateQueries({ queryKey: ["exercises"] });
             queryClient.invalidateQueries({ queryKey: ["activeWorkout"] });
             queryClient.invalidateQueries({ queryKey: ["analyticsMuscles"] });
@@ -364,6 +528,7 @@ export function ExercisesView() {
             setShowCreateModal(false);
             setEditingExercise(null);
             useSyncStore.getState().scheduleSync(queryClient);
+            toast.success(wasEdit ? "Exercise updated" : "Custom exercise created");
           }}
         />
       )}
