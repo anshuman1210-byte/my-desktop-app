@@ -13,6 +13,39 @@ export default defineConfig(() => ({
   clearScreen: false,
   build: {
     sourcemap: false,
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            {
+              name: "react-vendor",
+              test: /node_modules\/(react|react-dom|scheduler)\//,
+              priority: 30,
+            },
+            {
+              name: "query-vendor",
+              test: /node_modules\/(@tanstack\/react-query|zustand)\//,
+              priority: 25,
+            },
+            {
+              name: "d3-vendor",
+              test: /node_modules\/(d3-.*|victory-vendor|internmap)\//,
+              priority: 22,
+            },
+            {
+              name: "charts-vendor",
+              test: /node_modules\/recharts\//,
+              priority: 20,
+            },
+            {
+              name: "icons-vendor",
+              test: /node_modules\/lucide-react\//,
+              priority: 15,
+            },
+          ],
+        },
+      },
+    },
   },
   server: {
     port: 1420,
