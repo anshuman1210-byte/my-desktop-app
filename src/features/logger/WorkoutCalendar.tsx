@@ -63,15 +63,20 @@ export function WorkoutCalendar({
     let sessions = 0;
     let prs = 0;
     let volumeKg = 0;
+    let maxDayVolumeKg = 0;
     for (const [dateKey, items] of byDate.entries()) {
       if (!dateKey.startsWith(monthPrefix)) continue;
+      let dayVol = 0;
       for (const w of items) {
         sessions += 1;
         prs += w.prCount;
         volumeKg += w.totalVolumeKg;
+        dayVol += w.totalVolumeKg;
       }
+      if (dayVol > maxDayVolumeKg) maxDayVolumeKg = dayVol;
     }
-    return { sessions, prs, volumeKg };
+    const avgSessionVolumeKg = sessions > 0 ? volumeKg / sessions : 0;
+    return { sessions, prs, volumeKg, maxDayVolumeKg, avgSessionVolumeKg };
   }, [byDate, monthPrefix]);
 
   const weekdayHeaders =
@@ -162,6 +167,15 @@ export function WorkoutCalendar({
                 {formatVolume(monthStats.volumeKg, unit)}
               </strong>
             </span>
+            {monthStats.sessions > 0 && (
+              <span className="hidden sm:inline">
+                avg{" "}
+                <strong className="text-slate-800 dark:text-slate-200">
+                  {formatVolume(monthStats.avgSessionVolumeKg, unit)}
+                </strong>
+                /session
+              </span>
+            )}
             {monthStats.prs > 0 && (
               <span className="inline-flex items-center gap-1 text-amber-500">
                 <Trophy className="h-3 w-3" />
@@ -189,6 +203,15 @@ export function WorkoutCalendar({
             const items = byDate.get(cell.dateKey) ?? [];
             const hasWorkout = items.length > 0;
             const hasPr = items.some((w) => w.prCount > 0);
+            const dayVol = items.reduce((acc, w) => acc + w.totalVolumeKg, 0);
+            const ratio =
+              monthStats.maxDayVolumeKg > 0 ? dayVol / monthStats.maxDayVolumeKg : 0;
+            const intensityCls =
+              ratio >= 0.85
+                ? "border-emerald-500/70 bg-emerald-500/30 text-emerald-900 dark:bg-emerald-500/35 dark:text-emerald-100"
+                : ratio >= 0.5
+                  ? "border-emerald-500/45 bg-emerald-500/20 text-emerald-800 dark:text-emerald-200"
+                  : "border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300";
             const isToday = cell.dateKey === todayStr;
             const isSelected = cell.dateKey === selectedDay;
 
@@ -196,6 +219,11 @@ export function WorkoutCalendar({
               <button
                 key={cell.dateKey}
                 type="button"
+                title={
+                  hasWorkout
+                    ? `${cell.dateKey}: ${items.length} workout${items.length > 1 ? "s" : ""} · ${formatVolume(dayVol, unit)}`
+                    : `${cell.dateKey}: Rest day`
+                }
                 onClick={() => {
                   if (isSelected && items.length === 1) {
                     onInspectWorkout(items[0].id);
@@ -207,7 +235,7 @@ export function WorkoutCalendar({
                   isSelected
                     ? "border-blue-500 bg-blue-600/15 text-blue-600 dark:text-blue-400"
                     : hasWorkout
-                      ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 hover:border-emerald-500/60 dark:text-emerald-300"
+                      ? `${intensityCls} hover:border-emerald-500/80`
                       : "border-transparent text-slate-600 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800/60"
                 } ${isToday && !isSelected ? "ring-1 ring-blue-500/60" : ""}`}
               >
@@ -226,6 +254,33 @@ export function WorkoutCalendar({
               </button>
             );
           })}
+        </div>
+
+        {/* Intensity Legend */}
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2.5 text-[10px] text-slate-500 dark:border-slate-800/80">
+          <span>Volume intensity</span>
+          <div className="flex items-center gap-2">
+            <span className="inline-flex items-center gap-1">
+              <span className="h-2.5 w-2.5 rounded-xs border border-slate-300 bg-transparent dark:border-slate-700" />
+              Rest
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <span className="h-2.5 w-2.5 rounded-xs border border-emerald-500/25 bg-emerald-500/10" />
+              Light
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <span className="h-2.5 w-2.5 rounded-xs border border-emerald-500/45 bg-emerald-500/20" />
+              Mod
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <span className="h-2.5 w-2.5 rounded-xs border border-emerald-500/70 bg-emerald-500/35" />
+              Heavy
+            </span>
+            <span className="inline-flex items-center gap-0.5 text-amber-500">
+              <Trophy className="h-2.5 w-2.5" />
+              PR
+            </span>
+          </div>
         </div>
       </div>
 
