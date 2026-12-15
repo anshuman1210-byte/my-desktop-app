@@ -3,11 +3,15 @@ import { TimerSoundPreset } from "../lib/ipc";
 
 interface TimerState {
   isRunning: boolean;
+  isPaused: boolean;
   totalSeconds: number;
   remainingSeconds: number;
   endsAtMs: number | null;
   label: string | null;
   start: (seconds: number, label?: string) => void;
+  pause: () => void;
+  resume: () => void;
+  togglePause: () => void;
   adjust: (deltaSeconds: number) => void;
   stop: () => void;
   tick: (
@@ -120,6 +124,7 @@ function sendRestNotification(label: string | null) {
 
 export const useTimerStore = create<TimerState>((set, get) => ({
   isRunning: false,
+  isPaused: false,
   totalSeconds: 0,
   remainingSeconds: 0,
   endsAtMs: null,
@@ -129,6 +134,7 @@ export const useTimerStore = create<TimerState>((set, get) => ({
     const clamped = Math.max(5, Math.round(seconds));
     set({
       isRunning: true,
+      isPaused: false,
       totalSeconds: clamped,
       remainingSeconds: clamped,
       endsAtMs: Date.now() + clamped * 1000,
@@ -136,9 +142,45 @@ export const useTimerStore = create<TimerState>((set, get) => ({
     });
   },
 
+  pause: () => {
+    const { isRunning, isPaused, endsAtMs, remainingSeconds } = get();
+    if (!isRunning || isPaused) return;
+    const rem = endsAtMs
+      ? Math.max(1, Math.ceil((endsAtMs - Date.now()) / 1000))
+      : remainingSeconds;
+    set({ isPaused: true, remainingSeconds: rem, endsAtMs: null });
+  },
+
+  resume: () => {
+    const { isRunning, isPaused, remainingSeconds } = get();
+    if (!isRunning || !isPaused) return;
+    const rem = Math.max(1, remainingSeconds);
+    set({
+      isPaused: false,
+      remainingSeconds: rem,
+      endsAtMs: Date.now() + rem * 1000,
+    });
+  },
+
+  togglePause: () => {
+    if (get().isPaused) {
+      get().resume();
+    } else {
+      get().pause();
+    }
+  },
+
   adjust: (deltaSeconds) => {
-    const { isRunning, endsAtMs, totalSeconds } = get();
-    if (!isRunning || !endsAtMs) return;
+    const { isRunning, isPaused, endsAtMs, totalSeconds, remainingSeconds } = get();
+    if (!isRunning) return;
+    if (isPaused || !endsAtMs) {
+      const nextRem = Math.max(1, remainingSeconds + deltaSeconds);
+      set({
+        remainingSeconds: nextRem,
+        totalSeconds: Math.max(totalSeconds, nextRem),
+      });
+      return;
+    }
     const nextEnd = Math.max(Date.now() + 1000, endsAtMs + deltaSeconds * 1000);
     const nextRem = Math.ceil((nextEnd - Date.now()) / 1000);
     set({
@@ -151,6 +193,7 @@ export const useTimerStore = create<TimerState>((set, get) => ({
   stop: () =>
     set({
       isRunning: false,
+      isPaused: false,
       totalSeconds: 0,
       remainingSeconds: 0,
       endsAtMs: null,
@@ -158,14 +201,15 @@ export const useTimerStore = create<TimerState>((set, get) => ({
     }),
 
   tick: (playSound = true, notifyDesktop = true, soundPreset = "beep") => {
-    const { isRunning, endsAtMs, label } = get();
-    if (!isRunning || !endsAtMs) return;
+    const { isRunning, isPaused, endsAtMs, label } = get();
+    if (!isRunning || isPaused || !endsAtMs) return;
     const remaining = Math.ceil((endsAtMs - Date.now()) / 1000);
     if (remaining <= 0) {
       if (playSound) playTimerChime(soundPreset);
       if (notifyDesktop) sendRestNotification(label);
       set({
         isRunning: false,
+        isPaused: false,
         totalSeconds: 0,
         remainingSeconds: 0,
         endsAtMs: null,
