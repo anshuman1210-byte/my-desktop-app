@@ -34,6 +34,8 @@ const VARIANT_STYLES: Record<
 export function ToastViewport() {
   const toasts = useToastStore((s) => s.toasts);
   const dismiss = useToastStore((s) => s.dismiss);
+  const pause = useToastStore((s) => s.pause);
+  const resume = useToastStore((s) => s.resume);
 
   if (toasts.length === 0) return null;
 
@@ -49,6 +51,8 @@ export function ToastViewport() {
           <div
             key={item.id}
             role="status"
+            onMouseEnter={() => pause(item.id)}
+            onMouseLeave={() => resume(item.id)}
             className={`animate-toast-in pointer-events-auto flex items-start gap-2.5 rounded-xl border ${style.border} bg-white/95 px-3.5 py-2.5 shadow-xl backdrop-blur-md dark:bg-[#131822]/95`}
           >
             <div
@@ -64,6 +68,18 @@ export function ToastViewport() {
                 <p className="mt-0.5 line-clamp-2 text-[11px] leading-snug text-slate-500 dark:text-slate-400">
                   {item.description}
                 </p>
+              )}
+              {item.action && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    item.action?.onClick();
+                    dismiss(item.id);
+                  }}
+                  className="mt-1.5 rounded-md bg-blue-600/10 px-2 py-0.5 text-[11px] font-semibold text-blue-600 transition hover:bg-blue-600 hover:text-white dark:text-blue-400 dark:hover:bg-blue-600 dark:hover:text-white"
+                >
+                  {item.action.label}
+                </button>
               )}
             </div>
             <button
