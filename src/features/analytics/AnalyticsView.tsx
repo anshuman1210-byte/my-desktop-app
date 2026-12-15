@@ -854,6 +854,95 @@ export function AnalyticsView() {
       </section>
       )}
 
+      {/* Push / Pull / Legs / Core Movement Pattern Balance */}
+      {activeTab === "muscles" && (() => {
+        const list = muscleQuery.data ?? [];
+        const groups = [
+          { key: "upper_push", label: "Push", color: "bg-blue-500", dot: "bg-blue-500" },
+          { key: "upper_pull", label: "Pull", color: "bg-emerald-500", dot: "bg-emerald-500" },
+          { key: "legs", label: "Legs", color: "bg-violet-500", dot: "bg-violet-500" },
+          { key: "core", label: "Core", color: "bg-amber-500", dot: "bg-amber-500" },
+        ].map((g) => {
+          const sets =
+            Math.round(
+              list
+                .filter((m) => m.region === g.key)
+                .reduce((sum, m) => sum + m.effectiveSets, 0) * 10,
+            ) / 10;
+          return { ...g, sets };
+        });
+
+        const totalSets = groups.reduce((s, g) => s + g.sets, 0);
+        if (totalSets <= 0) return null;
+
+        const pushSets = groups[0].sets;
+        const pullSets = groups[1].sets;
+        const ratio = pullSets > 0 ? Math.round((pushSets / pullSets) * 100) / 100 : null;
+        const ratioStatus =
+          ratio === null
+            ? null
+            : ratio > 1.25
+              ? { label: `Push:Pull ${ratio}:1 · Push-Heavy`, cls: "bg-amber-500/15 text-amber-500" }
+              : ratio < 0.8
+                ? { label: `Push:Pull ${ratio}:1 · Pull-Heavy`, cls: "bg-blue-500/15 text-blue-500" }
+                : { label: `Push:Pull ${ratio}:1 · Balanced`, cls: "bg-emerald-500/15 text-emerald-500" };
+
+        return (
+          <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800/80 dark:bg-[#131822]">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  Push / Pull / Legs / Core Balance
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Effective set distribution across movement patterns over the selected range.
+                </p>
+              </div>
+              {ratioStatus && (
+                <span className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${ratioStatus.cls}`}>
+                  {ratioStatus.label}
+                </span>
+              )}
+            </div>
+
+            <div className="mt-4 flex h-3.5 w-full overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
+              {groups.map((g) => {
+                const pct = (g.sets / totalSets) * 100;
+                if (pct <= 0) return null;
+                return (
+                  <div
+                    key={g.key}
+                    style={{ width: `${pct}%` }}
+                    title={`${g.label}: ${g.sets} eff. sets (${Math.round(pct)}%)`}
+                    className={`${g.color} transition-all`}
+                  />
+                );
+              })}
+            </div>
+
+            <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
+              {groups.map((g) => {
+                const pct = Math.round((g.sets / totalSets) * 100);
+                return (
+                  <div
+                    key={g.key}
+                    className="flex items-center justify-between rounded-lg bg-slate-50 px-3 py-2 text-xs dark:bg-[#0B0E14]"
+                  >
+                    <span className="inline-flex items-center gap-1.5 font-medium text-slate-700 dark:text-slate-300">
+                      <span className={`h-2.5 w-2.5 rounded-full ${g.dot}`} />
+                      {g.label}
+                    </span>
+                    <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">
+                      {pct}% <span className="text-[10px] font-normal text-slate-500">({g.sets})</span>
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        );
+      })()}
+
       {/* Cardio & Apple Watch Conditioning */}
       {activeTab === "cardio" && (
       <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800/80 dark:bg-[#131822]">
