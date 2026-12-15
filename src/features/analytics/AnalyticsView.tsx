@@ -40,8 +40,19 @@ import {
   kgToLb,
 } from "../../lib/units";
 import { useSettingsStore } from "../../stores/useSettingsStore";
+import { toast } from "../../stores/useToastStore";
 import { READINESS_TAGS, tagChipClasses } from "../../lib/readinessTags";
 import { MuscleHeatmapSvg } from "./MuscleHeatmapSvg";
+
+type AnalyticsTab = "overview" | "muscles" | "progress" | "cardio" | "prs";
+
+const ANALYTICS_TABS: { key: AnalyticsTab; label: string }[] = [
+  { key: "overview", label: "Overview" },
+  { key: "muscles", label: "Muscles & Recovery" },
+  { key: "progress", label: "Exercise Progress" },
+  { key: "cardio", label: "Cardio & Readiness" },
+  { key: "prs", label: "PR Ledger" },
+];
 
 const RANGES: { label: string; days: number | null }[] = [
   { label: "7D", days: 7 },
@@ -67,6 +78,7 @@ export function AnalyticsView() {
   const distanceUnit = settings?.units.distance ?? "km";
   const secondaryFactor = settings?.analytics.secondaryMuscleFactor ?? 0.5;
   const [days, setDays] = useState<number | null>(90);
+  const [activeTab, setActiveTab] = useState<AnalyticsTab>("overview");
   const [selectedExerciseId, setSelectedExerciseId] = useState<string>(
     "ex-barbell-bench-press",
   );
@@ -157,6 +169,10 @@ export function AnalyticsView() {
       );
       setExportNotice(
         `Exported ${res.workoutCount} workouts (${res.rowCount} sets) to CSV (saved to ${res.savedPath}).`,
+      );
+      toast.success(
+        "Exported workouts CSV",
+        `${res.workoutCount} workouts · ${res.rowCount} sets`,
       );
       window.setTimeout(() => setExportNotice(null), 4500);
     },
@@ -383,12 +399,52 @@ export function AnalyticsView() {
         </div>
       </div>
 
+      {/* Sticky Segmented Analytics Sub-Tabs */}
+      <div className="sticky top-0 z-20 -mx-3.5 border-b border-slate-200/80 bg-slate-50/90 px-3.5 py-2 backdrop-blur-md sm:-mx-5 sm:px-5 md:-mx-6 md:px-6 dark:border-slate-800/80 dark:bg-[#0B0E14]/90">
+        <div className="flex gap-1.5 overflow-x-auto pb-0.5">
+          {ANALYTICS_TABS.map((tab) => {
+            const isActive = activeTab === tab.key;
+            const prBadge =
+              tab.key === "prs" && (prQuery.data?.length ?? 0) > 0
+                ? prQuery.data!.length
+                : null;
+            return (
+              <button
+                key={tab.key}
+                type="button"
+                onClick={() => setActiveTab(tab.key)}
+                className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                  isActive
+                    ? "bg-blue-600 text-white shadow-sm"
+                    : "border border-slate-200 bg-white text-slate-600 hover:border-blue-500/40 hover:text-slate-900 dark:border-slate-800 dark:bg-[#131822] dark:text-slate-300 dark:hover:text-white"
+                }`}
+              >
+                <span>{tab.label}</span>
+                {prBadge !== null && (
+                  <span
+                    className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
+                      isActive
+                        ? "bg-white/20 text-white"
+                        : "bg-amber-500/15 text-amber-500"
+                    }`}
+                  >
+                    {prBadge}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
       {exportNotice && (
         <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-xs font-medium text-emerald-500">
           {exportNotice}
         </div>
       )}
 
+      {activeTab === "overview" && (
+        <>
       {/* Smart Deload & Fatigue Readiness Banner */}
       {fatigueQuery.data && fatigueQuery.data.consecutiveTrainingWeeks > 0 && (
         <div
@@ -647,8 +703,11 @@ export function AnalyticsView() {
           </p>
         </section>
       </div>
+        </>
+      )}
 
       {/* Muscle Recovery & Readiness */}
+      {activeTab === "muscles" && (
       <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800/80 dark:bg-[#131822]">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
@@ -732,8 +791,10 @@ export function AnalyticsView() {
           </div>
         )}
       </section>
+      )}
 
       {/* Cardio & Apple Watch Conditioning */}
+      {activeTab === "cardio" && (
       <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800/80 dark:bg-[#131822]">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
@@ -940,7 +1001,10 @@ export function AnalyticsView() {
           </>
         )}
       </section>
+      )}
 
+      {activeTab === "muscles" && (
+        <>
       {/* Muscle Distribution Heatmap + Breakdown */}
       <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800/80 dark:bg-[#131822]">
         <div className="flex items-center justify-between">
@@ -1209,9 +1273,11 @@ export function AnalyticsView() {
           );
         })()}
       </section>
+        </>
+      )}
 
       {/* Strength Standards & Lift Symmetry */}
-      {strengthQuery.data && (
+      {activeTab === "overview" && strengthQuery.data && (
         <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800/80 dark:bg-[#131822]">
           {(() => {
             const st = strengthQuery.data;
@@ -1366,6 +1432,7 @@ export function AnalyticsView() {
       )}
 
       {/* Exercise Progression Deep-Dive */}
+      {activeTab === "progress" && (
       <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800/80 dark:bg-[#131822]">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
@@ -1564,9 +1631,10 @@ export function AnalyticsView() {
             </div>
           )}
       </section>
+      )}
 
       {/* Performance by Readiness Tag */}
-      {(() => {
+      {activeTab === "cardio" && (() => {
         const tagMap = settings?.workoutTags ?? {};
         const items = taggedWorkoutsQuery.data?.items ?? [];
         const rows = READINESS_TAGS.map((tag) => {
@@ -1632,6 +1700,7 @@ export function AnalyticsView() {
       })()}
 
       {/* Personal Records Ledger */}
+      {activeTab === "prs" && (
       <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800/80 dark:bg-[#131822]">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
@@ -1698,6 +1767,7 @@ export function AnalyticsView() {
           </div>
         )}
       </section>
+      )}
     </div>
   );
 }
