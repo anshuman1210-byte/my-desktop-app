@@ -700,9 +700,67 @@ export function AnalyticsView() {
               />
             ))}
           </div>
-          <p className="mt-4 text-[11px] text-slate-500">
+          <p className="mt-3 text-[11px] text-slate-500">
             Each square represents one day over the past 16 weeks.
           </p>
+
+          {/* Weekday Training Cadence */}
+          {(() => {
+            const labels = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+            const counts = [0, 0, 0, 0, 0, 0, 0];
+            for (const cell of calendarDays) {
+              if (cell.count <= 0) continue;
+              const [y, m, d] = cell.date.split("-").map(Number);
+              if (!y || !m || !d) continue;
+              const dow = new Date(y, m - 1, d).getDay(); // 0=Sun..6=Sat
+              const monIdx = (dow + 6) % 7;
+              counts[monIdx] += cell.count;
+            }
+            const maxCount = Math.max(...counts, 0);
+            const topIdx = maxCount > 0 ? counts.indexOf(maxCount) : -1;
+            return (
+              <div className="mt-4 border-t border-slate-100 pt-3.5 dark:border-slate-800/80">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="font-semibold text-slate-600 dark:text-slate-300">
+                    Training Cadence (16w)
+                  </span>
+                  {topIdx >= 0 && (
+                    <span className="rounded-full bg-blue-500/10 px-2 py-0.5 font-semibold text-blue-500">
+                      Top day: {labels[topIdx]} ({maxCount})
+                    </span>
+                  )}
+                </div>
+                <div className="mt-2.5 grid grid-cols-7 gap-1.5">
+                  {labels.map((lbl, idx) => {
+                    const c = counts[idx];
+                    const hPct = maxCount > 0 ? Math.max(10, Math.round((c / maxCount) * 100)) : 0;
+                    const isTop = idx === topIdx && maxCount > 0;
+                    return (
+                      <div
+                        key={lbl}
+                        title={`${lbl}: ${c} session${c === 1 ? "" : "s"}`}
+                        className="flex flex-col items-center gap-1"
+                      >
+                        <div className="flex h-10 w-full items-end justify-center rounded bg-slate-100/80 p-0.5 dark:bg-slate-800/60">
+                          {c > 0 && (
+                            <div
+                              className={`w-full rounded-xs transition-all ${
+                                isTop ? "bg-blue-500" : "bg-emerald-500/75"
+                              }`}
+                              style={{ height: `${hPct}%` }}
+                            />
+                          )}
+                        </div>
+                        <span className="text-[10px] font-medium text-slate-500">
+                          {lbl}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })()}
         </section>
       </div>
         </>
