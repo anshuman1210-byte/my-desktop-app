@@ -256,6 +256,26 @@ export default function App() {
 
   const activeWorkout = activeWorkoutQuery.data;
 
+  // Reflect live rest timer countdown, active workout, or current tab in window title
+  useEffect(() => {
+    const navLabel = NAV_ITEMS.find((n) => n.key === activeNav)?.label ?? "IronLog";
+    if (timer.isRunning) {
+      const prefix = timer.isPaused ? "⏸" : "⏱";
+      const context = activeWorkout ? ` · ${activeWorkout.title}` : "";
+      document.title = `${prefix} ${formatDuration(timer.remainingSeconds)}${context} — IronLog`;
+    } else if (activeWorkout) {
+      document.title = `● ${activeWorkout.title} — IronLog`;
+    } else {
+      document.title = `${navLabel} — IronLog`;
+    }
+  }, [
+    activeNav,
+    activeWorkout,
+    timer.isRunning,
+    timer.isPaused,
+    timer.remainingSeconds,
+  ]);
+
   // Keep screen awake during active workouts when enabled (Screen Wake Lock API)
   useEffect(() => {
     if (!activeWorkout || !keepScreenAwake) return;
