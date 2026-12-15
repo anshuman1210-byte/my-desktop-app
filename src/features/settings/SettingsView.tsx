@@ -27,6 +27,7 @@ import { downloadOrShareTextFile, extractErrorMessage } from "../../lib/units";
 import { useSettingsStore } from "../../stores/useSettingsStore";
 import { useSyncStore } from "../../stores/useSyncStore";
 import { playTimerChime } from "../../stores/useTimerStore";
+import { toast } from "../../stores/useToastStore";
 import { ConfirmDialog } from "../../components/ui/ConfirmDialog";
 import { CloudSyncCard } from "./CloudSyncCard";
 
@@ -41,6 +42,7 @@ export function SettingsView({ bootstrap }: { bootstrap?: BootstrapInfo }) {
   const [integrityReport, setIntegrityReport] = useState<IntegrityReport | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [restoringBackupName, setRestoringBackupName] = useState<string | null>(null);
+  const [confirmResetPrefs, setConfirmResetPrefs] = useState(false);
   const [backupPassphrase, setBackupPassphrase] = useState("");
   const [pendingEncryptedImport, setPendingEncryptedImport] = useState<{
     filename: string;
@@ -1157,7 +1159,68 @@ export function SettingsView({ bootstrap }: { bootstrap?: BootstrapInfo }) {
         ) : (
           <p className="mt-2 text-xs text-slate-400">Initializing database info...</p>
         )}
+
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-4 dark:border-slate-800/80">
+          <div>
+            <p className="text-xs font-medium text-slate-700 dark:text-slate-300">
+              Reset Display &amp; Logger Preferences
+            </p>
+            <p className="text-[11px] text-slate-500">
+              Restores default theme, units, rest timer, and barbell plates without affecting workouts, routines, or Cloud Sync.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setConfirmResetPrefs(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-600 transition hover:border-rose-500/50 hover:text-rose-500 dark:border-slate-700 dark:text-slate-300"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            Reset to Defaults
+          </button>
+        </div>
       </section>
+
+      {confirmResetPrefs && (
+        <ConfirmDialog
+          title="Reset Preferences to Defaults?"
+          description="This resets theme, units, analytics formula, rest timer, and barbell plate calculator settings to factory defaults. All workouts, routines, measurements, photos, and Cloud Sync settings remain completely untouched."
+          confirmLabel="Reset Preferences"
+          tone="primary"
+          onCancel={() => setConfirmResetPrefs(false)}
+          onConfirm={() => {
+            const next: AppSettings = {
+              ...settings,
+              theme: "dark",
+              units: { weight: "kg", distance: "km", measurement: "cm" },
+              analytics: {
+                e1rmFormula: "epley",
+                secondaryMuscleFactor: 0.5,
+                weekStartsOn: "monday",
+              },
+              logger: {
+                defaultRestSeconds: 90,
+                autoStartRestTimer: true,
+                timerSoundEnabled: true,
+                timerDesktopNotification: true,
+                showRpeColumn: true,
+                keepScreenAwake: false,
+                previousSetMode: "overall",
+                timerSoundPreset: "beep",
+              },
+              plateCalculator: {
+                barWeightKg: 20,
+                availablePlatesKg: [25, 20, 15, 10, 5, 2.5, 1.25],
+                barWeightLb: 45,
+                availablePlatesLb: [45, 35, 25, 10, 5, 2.5],
+              },
+            };
+            void save(next);
+            useSyncStore.getState().scheduleSync(queryClient);
+            setConfirmResetPrefs(false);
+            toast.success("Preferences reset to factory defaults");
+          }}
+        />
+      )}
 
       {restoringBackupName && (
         <ConfirmDialog

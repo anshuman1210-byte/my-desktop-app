@@ -1,70 +1,16 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Calendar, Check, Clock, Copy, Plus, Save, Share2, Trash2, X } from "lucide-react";
+import { BookmarkPlus, Calendar, Check, Clock, Copy, Plus, Save, Share2, Trash2, X } from "lucide-react";
 import { Exercise, ipc, WorkoutDetail } from "../../lib/ipc";
-import { formatDistance, formatDuration, formatVolume, formatWeight } from "../../lib/units";
+import { formatDuration, formatVolume } from "../../lib/units";
 import { shareOrDownloadWorkoutCard } from "../../lib/workoutShareCard";
+import { buildWorkoutTextSummary } from "../../lib/workoutSummary";
 import { READINESS_TAGS, tagChipClasses } from "../../lib/readinessTags";
 import { useSettingsStore } from "../../stores/useSettingsStore";
 import { useSyncStore } from "../../stores/useSyncStore";
 import { toast } from "../../stores/useToastStore";
 import { SetRowEditor } from "../../features/logger/LoggerView";
 import { ExercisePickerModal } from "./ExercisePickerModal";
-
-function buildWorkoutTextSummary(
-  workout: WorkoutDetail,
-  weightUnit: "kg" | "lb",
-  distanceUnit: "km" | "mi",
-): string {
-  const dateStr = new Date(workout.startedAt).toLocaleDateString(undefined, {
-    weekday: "short",
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-  });
-  const lines: string[] = [
-    `**${workout.title}** — ${dateStr}`,
-    `Duration: ${formatDuration(workout.durationSeconds ?? 0)} | Volume: ${formatVolume(workout.totalVolumeKg, weightUnit)} | Working Sets: ${workout.totalWorkingSets}`,
-  ];
-  if (workout.notes?.trim()) {
-    lines.push(`Notes: ${workout.notes.trim()}`);
-  }
-  lines.push("");
-
-  for (const ex of workout.exercises) {
-    lines.push(`• ${ex.exerciseName}`);
-    const completed = ex.sets.filter((s) => s.isCompleted);
-    const setsToShow = completed.length > 0 ? completed : ex.sets;
-    for (const [idx, s] of setsToShow.entries()) {
-      const tag =
-        s.setType === "warmup"
-          ? " [W]"
-          : s.setType === "dropset"
-            ? " [D]"
-            : s.setType === "failure"
-              ? " [F]"
-              : "";
-      let desc = "";
-      if (ex.exerciseType === "distance_duration") {
-        const parts: string[] = [];
-        if (s.distanceMeters) parts.push(formatDistance(s.distanceMeters, distanceUnit));
-        if (s.durationSeconds) parts.push(formatDuration(s.durationSeconds));
-        desc = parts.join(" · ") || "—";
-      } else if (ex.exerciseType === "duration") {
-        desc = s.durationSeconds ? formatDuration(s.durationSeconds) : "—";
-      } else if (ex.exerciseType === "bodyweight_reps") {
-        desc = s.reps != null ? `${s.reps} reps` : "—";
-      } else {
-        const w = s.weightKg != null ? formatWeight(s.weightKg, weightUnit) : "BW";
-        const r = s.reps != null ? `× ${s.reps}` : "";
-        desc = `${w} ${r}`.trim();
-      }
-      const rpe = s.rpe != null ? ` @ RPE ${s.rpe}` : "";
-      lines.push(`  ${idx + 1}. ${desc}${tag}${rpe}`);
-    }
-  }
-  return lines.join("\n").trim();
-}
 
 export function WorkoutHistoryModal({
   workoutId,
@@ -178,6 +124,38 @@ export function WorkoutHistoryModal({
     },
   });
 
+  const saveAsRoutineMut = useMutation({
+    mutationFn: (w: WorkoutDetail) =>
+      ipc.saveRoutine({
+        id: null,
+        folderId: null,
+        name: w.title.trim() || "Saved Workout Routine",
+        notes: w.notes ?? null,
+        exercises: w.exercises.map((ex) => ({
+          exerciseId: ex.exerciseId,
+          supersetId: ex.supersetId,
+          restSeconds: ex.restSeconds,
+          notes: ex.notes,
+          sets: ex.sets.map((s, idx) => ({
+            setIndex: idx,
+            setType: s.setType,
+            targetWeightKg: s.weightKg,
+            targetRepsMin: s.reps,
+            targetRepsMax: s.reps,
+            targetDurationS: s.durationSeconds,
+            targetDistanceM: s.distanceMeters,
+            targetRpe: s.rpe,
+          })),
+        })),
+      }),
+    onSuccess: (saved) => {
+      queryClient.invalidateQueries({ queryKey: ["routines"] });
+      queryClient.invalidateQueries({ queryKey: ["bootstrap"] });
+      useSyncStore.getState().scheduleSync(queryClient);
+      toast.success(`Saved "${saved.name}" as a Routine`, "Available in Routines tab");
+    },
+  });
+
   const workout = detailQuery.data;
 
   return (
@@ -219,6 +197,20 @@ export function WorkoutHistoryModal({
           <div className="flex items-center gap-1.5">
             {workout && (
               <>
+                {workout.exercises.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={saveAsRoutineMut.isPending}
+                    onClick={() => saveAsRoutineMut.mutate(workout)}
+                    title="Convert this workout into a reusable Routine template"
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-600 transition hover:border-violet-500/60 hover:text-violet-500 disabled:opacity-50 dark:border-slate-700 dark:text-slate-300"
+                  >
+                    <BookmarkPlus className="h-3.5 w-3.5" />
+                    <span className="hidden md:inline">
+                      {saveAsRoutineMut.isPending ? "Saving..." : "Save Routine"}
+                    </span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={async () => {

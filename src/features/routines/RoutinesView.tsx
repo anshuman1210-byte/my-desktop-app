@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowDown,
@@ -1162,7 +1162,7 @@ function RoutineEditor({
   };
 
   const handleSave = () => {
-    if (!name.trim()) return;
+    if (!name.trim() || saveMut.isPending) return;
     saveMut.mutate({
       id: initial?.id ?? null,
       folderId: folderId || null,
@@ -1178,12 +1178,46 @@ function RoutineEditor({
     });
   };
 
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
+        e.preventDefault();
+        handleSave();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  });
+
+  const totalEditorSets = exercises.reduce((acc, ex) => acc + ex.sets.length, 0);
+  const estEditorMinutes = useMemo(() => {
+    if (totalEditorSets === 0) return 0;
+    const totalSec = exercises.reduce((acc, ex) => {
+      const rest = ex.restSeconds ?? 90;
+      return acc + ex.sets.length * (45 + rest);
+    }, 0);
+    return Math.max(5, Math.round(totalSec / 60));
+  }, [exercises, totalEditorSets]);
+
   return (
     <div className="mx-auto flex h-full max-w-4xl flex-col gap-5">
-      <div className="flex items-center justify-between">
-        <h1 className="text-xl font-semibold text-slate-900 dark:text-slate-100">
-          {initial ? "Edit Routine" : "New Routine"}
-        </h1>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h1 className="text-xl font-semibold text-slate-900 dark:text-slate-100">
+            {initial ? "Edit Routine" : "New Routine"}
+          </h1>
+          <p className="mt-0.5 flex items-center gap-1.5 text-xs text-slate-500">
+            <span>
+              {exercises.length} exercise{exercises.length === 1 ? "" : "s"} · {totalEditorSets}{" "}
+              set{totalEditorSets === 1 ? "" : "s"}
+            </span>
+            {estEditorMinutes > 0 && (
+              <span className="inline-flex items-center gap-0.5 rounded bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                <Clock className="h-3 w-3 text-blue-500" />~{estEditorMinutes}m
+              </span>
+            )}
+          </p>
+        </div>
         <div className="flex items-center gap-2">
           <button
             onClick={onCancel}
@@ -1194,6 +1228,7 @@ function RoutineEditor({
           <button
             onClick={handleSave}
             disabled={!name.trim() || saveMut.isPending}
+            title="Save Routine (⌘S / Ctrl+S)"
             className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-500 disabled:opacity-50"
           >
             <Save className="h-4 w-4" />

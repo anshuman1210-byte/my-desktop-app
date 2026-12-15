@@ -6,6 +6,14 @@ import {
   SyncProfilePayload,
   UserProfile,
 } from "./ipc";
+import {
+  friendlyNetworkError,
+  isTransientGatewayStatus,
+  isTransientNetworkError,
+  redactSecrets,
+} from "./syncErrors";
+
+export { redactSecrets };
 
 const PHOTO_BUCKET = "ironlog-photos";
 const FETCH_TIMEOUT_MS = 25_000;
@@ -115,37 +123,57 @@ function assertValidSupabaseEndpoint(rawUrl: string): string {
   return rawUrl;
 }
 
+const TRANSIENT_RETRY_DELAY_MS = 850;
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    globalThis.setTimeout(resolve, ms);
+  });
+}
+
 async function secureFetch(
   url: string,
   init: RequestInit = {},
   timeoutMs = FETCH_TIMEOUT_MS,
 ): Promise<Response> {
   assertValidSupabaseEndpoint(url);
-  const controller = new AbortController();
-  const timer = globalThis.setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    return await fetch(url, {
-      ...init,
-      redirect: "error",
-      referrerPolicy: "no-referrer",
-      credentials: "omit",
-      signal: controller.signal,
-    });
-  } catch (err) {
-    if (err instanceof DOMException && err.name === "AbortError") {
-      throw new Error("Cloud Sync request timed out. Check your connection and try again.");
-    }
-    throw err;
-  } finally {
-    globalThis.clearTimeout(timer);
-  }
-}
 
-export function redactSecrets(message: string): string {
-  return message
-    .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, "Bearer [REDACTED]")
-    .replace(/eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]*/g, "[JWT_REDACTED]")
-    .replace(/\b(?:sb_(?:publishable|secret)|ilaw|ilw)_[A-Za-z0-9_-]{8,}\b/g, "[TOKEN_REDACTED]");
+  const attemptOnce = async (): Promise<Response> => {
+    const controller = new AbortController();
+    const timer = globalThis.setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      return await fetch(url, {
+        ...init,
+        redirect: "error",
+        referrerPolicy: "no-referrer",
+        credentials: "omit",
+        signal: controller.signal,
+      });
+    } finally {
+      globalThis.clearTimeout(timer);
+    }
+  };
+
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const res = await attemptOnce();
+      if (attempt === 0 && isTransientGatewayStatus(res.status)) {
+        await sleep(TRANSIENT_RETRY_DELAY_MS);
+        continue;
+      }
+      return res;
+    } catch (err) {
+      if (attempt === 0 && isTransientNetworkError(err)) {
+        await sleep(TRANSIENT_RETRY_DELAY_MS);
+        continue;
+      }
+      throw friendlyNetworkError(err);
+    }
+  }
+
+  throw new Error(
+    "Could not reach Supabase Cloud (temporary server restart). Tap Retry in a moment.",
+  );
 }
 
 function extractApiError(data: unknown, fallback: string): string {

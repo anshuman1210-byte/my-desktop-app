@@ -216,6 +216,7 @@ impl Database {
         Self::configure_pragmas(&conn)?;
         Self::run_migrations_on(&mut conn)?;
         Self::seed_catalog_on(&mut conn)?;
+        let _ = conn.execute_batch("PRAGMA optimize;");
         Self::restrict_sidecar_permissions(path);
         Ok(conn)
     }
@@ -420,5 +421,37 @@ mod tests {
                 "missing expected composite index {expected}"
             );
         }
+    }
+
+    #[test]
+    fn disk_database_enables_wal_foreign_keys_and_reopens_cleanly() {
+        let temp_dir =
+            std::env::temp_dir().join(format!("ironlog-db-wal-test-{}", uuid::Uuid::now_v7()));
+        fs::create_dir_all(&temp_dir).unwrap();
+        let db_path = temp_dir.join("ironlog.db");
+
+        {
+            let db = Database::open(&db_path).expect("first open should succeed");
+            let (journal, fk): (String, i64) = db
+                .with_conn(|conn| {
+                    let j: String = conn.query_row("PRAGMA journal_mode", [], |r| r.get(0))?;
+                    let f: i64 = conn.query_row("PRAGMA foreign_keys", [], |r| r.get(0))?;
+                    Ok((j, f))
+                })
+                .unwrap();
+            assert_eq!(journal.to_lowercase(), "wal");
+            assert_eq!(fk, 1);
+        }
+
+        // Reopen existing DB to confirm migrations and PRAGMA optimize remain idempotent
+        let reopened = Database::open(&db_path).expect("reopen should succeed");
+        let migration_count: i64 = reopened
+            .with_conn(|conn| {
+                Ok(conn.query_row("SELECT COUNT(*) FROM schema_migrations", [], |r| r.get(0))?)
+            })
+            .unwrap();
+        assert_eq!(migration_count, 3);
+
+        let _ = fs::remove_dir_all(&temp_dir);
     }
 }

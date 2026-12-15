@@ -11,6 +11,7 @@ import {
   ChevronDown,
   ChevronUp,
   Clock,
+  Copy,
   CopyCheck,
   Flame,
   GripVertical,
@@ -75,6 +76,7 @@ import {
 } from "../../components/ui/ExerciseFormModal";
 import { PlateCalcModal } from "../../components/ui/PlateCalcModal";
 import { shareOrDownloadWorkoutCard } from "../../lib/workoutShareCard";
+import { buildWorkoutTextSummary } from "../../lib/workoutSummary";
 import {
   READINESS_TAG_MAP,
   READINESS_TAGS,
@@ -3114,7 +3116,20 @@ function FinishCelebration({
 }) {
   const { workout, achievedPrs } = summary;
   const [sharing, setSharing] = useState(false);
+  const [copiedLog, setCopiedLog] = useState(false);
   const [shareNote, setShareNote] = useState<string | null>(null);
+
+  const handleCopyLog = async () => {
+    const text = buildWorkoutTextSummary(workout, unit, distanceUnit, achievedPrs);
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedLog(true);
+      toast.success("Workout summary copied to clipboard");
+      window.setTimeout(() => setCopiedLog(false), 1800);
+    } catch {
+      toast.error("Could not access clipboard");
+    }
+  };
 
   const handleShare = async () => {
     setSharing(true);
@@ -3155,7 +3170,7 @@ function FinishCelebration({
         ) : null;
       })()}
 
-      <div className="mt-5 grid grid-cols-3 gap-3">
+      <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-4">
         <div className="rounded-xl bg-slate-50 p-3 dark:bg-[#0B0E14]">
           <div className="text-base font-bold">
             {formatDuration(workout.durationSeconds ?? 0)}
@@ -3171,6 +3186,18 @@ function FinishCelebration({
         <div className="rounded-xl bg-slate-50 p-3 dark:bg-[#0B0E14]">
           <div className="text-base font-bold">{workout.totalWorkingSets}</div>
           <div className="text-[11px] text-slate-500">Working Sets</div>
+        </div>
+        <div className="rounded-xl bg-slate-50 p-3 dark:bg-[#0B0E14]">
+          <div className="text-base font-bold">
+            {(workout.durationSeconds ?? 0) >= 60 && workout.totalVolumeKg > 0
+              ? `${formatVolume(workout.totalVolumeKg / ((workout.durationSeconds ?? 60) / 60), unit)}/m`
+              : `${workout.totalReps} reps`}
+          </div>
+          <div className="text-[11px] text-slate-500">
+            {(workout.durationSeconds ?? 0) >= 60 && workout.totalVolumeKg > 0
+              ? "Density"
+              : "Total Reps"}
+          </div>
         </div>
       </div>
 
@@ -3202,12 +3229,24 @@ function FinishCelebration({
       <div className="mt-6 flex flex-col gap-2 sm:flex-row">
         <button
           type="button"
+          onClick={() => void handleCopyLog()}
+          className="inline-flex flex-1 items-center justify-center gap-2 rounded-lg border border-slate-200 bg-slate-50 py-2.5 text-sm font-semibold text-slate-800 transition hover:border-emerald-500/60 hover:text-emerald-500 dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
+        >
+          {copiedLog ? (
+            <Check className="h-4 w-4 text-emerald-500" />
+          ) : (
+            <Copy className="h-4 w-4" />
+          )}
+          {copiedLog ? "Copied!" : "Copy Log"}
+        </button>
+        <button
+          type="button"
           onClick={handleShare}
           disabled={sharing}
           className="inline-flex flex-1 items-center justify-center gap-2 rounded-lg border border-slate-200 bg-slate-50 py-2.5 text-sm font-semibold text-slate-800 transition hover:border-blue-500/60 hover:text-blue-500 disabled:opacity-50 dark:border-slate-700 dark:bg-[#0B0E14] dark:text-slate-100"
         >
           <Share2 className="h-4 w-4" />
-          {sharing ? "Rendering..." : "Share Summary Card"}
+          {sharing ? "Rendering..." : "Share Card"}
         </button>
         <button
           onClick={onClose}

@@ -1719,6 +1719,68 @@ export function AnalyticsView() {
           </div>
         )}
 
+        {exerciseChartData.length >= 2 && (() => {
+          const first = exerciseChartData[0].value;
+          const latest = exerciseChartData[exerciseChartData.length - 1].value;
+          const peak = Math.max(...exerciseChartData.map((d) => d.value));
+          const delta = Math.round((latest - first) * 10) / 10;
+          const pct = first > 0 ? Math.round(((latest - first) / first) * 1000) / 10 : null;
+          const unitSuffix =
+            metric === "totalReps"
+              ? " reps"
+              : metric === "bestDurationSeconds" || metric === "totalDurationSeconds"
+                ? "s"
+                : metric === "totalDistanceMeters"
+                  ? ` ${distanceUnit}`
+                  : ` ${unit}`;
+          return (
+            <div className="mt-3 grid grid-cols-3 gap-2">
+              <div className="rounded-lg bg-slate-50 px-3 py-2 dark:bg-[#0B0E14]">
+                <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                  Range Peak
+                </div>
+                <div className="mt-0.5 font-mono text-xs font-bold text-slate-900 dark:text-slate-100">
+                  {peak}
+                  {unitSuffix}
+                </div>
+              </div>
+              <div className="rounded-lg bg-slate-50 px-3 py-2 dark:bg-[#0B0E14]">
+                <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                  Latest
+                </div>
+                <div className="mt-0.5 font-mono text-xs font-bold text-blue-600 dark:text-blue-400">
+                  {latest}
+                  {unitSuffix}
+                </div>
+              </div>
+              <div className="rounded-lg bg-slate-50 px-3 py-2 dark:bg-[#0B0E14]">
+                <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                  Gain vs. First
+                </div>
+                <div
+                  className={`mt-0.5 font-mono text-xs font-bold ${
+                    delta > 0
+                      ? "text-emerald-500"
+                      : delta < 0
+                        ? "text-rose-500"
+                        : "text-slate-500"
+                  }`}
+                >
+                  {delta > 0 ? "+" : ""}
+                  {delta}
+                  {unitSuffix}
+                  {pct !== null && (
+                    <span className="ml-1 text-[10px] opacity-80">
+                      ({pct > 0 ? "+" : ""}
+                      {pct}%)
+                    </span>
+                  )}
+                </div>
+              </div>
+            </div>
+          );
+        })()}
+
         <div className="mt-4 h-60">
           {exerciseChartData.length === 0 ? (
             <EmptyChartState message="No completed sessions for this exercise in the selected timeframe." />
