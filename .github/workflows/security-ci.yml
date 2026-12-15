@@ -51,7 +51,7 @@ jobs:
 
   rust-tests-and-check:
     name: Rust Tests & Compiler Check
-    runs-on: macos-15
+    runs-on: ubuntu-latest
     timeout-minutes: 25
 
     steps:
@@ -59,6 +59,16 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+
+      - name: Install Tauri v2 Linux system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libssl-dev \
+            patchelf
 
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
@@ -77,6 +87,23 @@ jobs:
         env:
           RUSTFLAGS: "-D warnings"
         run: cargo check --manifest-path src-tauri/Cargo.toml --all-targets
+
+  rust-cve-audit:
+    name: Rust Dependency CVE Audit (RustSec)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Run RustSec cargo-audit check
+        uses: rustsec/audit-check@e60d118ced3b46aa382eec6fa3ec11d436c7e1b1 # main
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          manifest-path: src-tauri/Cargo.toml
 
   secret-scan:
     name: Secret Scan (Gitleaks)
