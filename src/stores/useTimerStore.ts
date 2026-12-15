@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { TimerSoundPreset } from "../lib/ipc";
+import type { TimerSoundPreset } from "../lib/ipc";
 
 interface TimerState {
   isRunning: boolean;
