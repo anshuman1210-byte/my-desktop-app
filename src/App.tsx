@@ -25,6 +25,9 @@ import { useTimerStore } from "./stores/useTimerStore";
 import { CommandPalette } from "./components/ui/CommandPalette";
 import { PlateCalcModal } from "./components/ui/PlateCalcModal";
 import { ExerciseFormModal } from "./components/ui/ExerciseFormModal";
+import { ToastViewport } from "./components/ui/ToastViewport";
+import { ViewSkeleton } from "./components/ui/ViewSkeleton";
+import { toast } from "./stores/useToastStore";
 import { LoggerView } from "./features/logger/LoggerView";
 
 const RoutinesView = lazy(() =>
@@ -144,6 +147,10 @@ export default function App() {
       queryClient.clear();
       queryClient.invalidateQueries();
       void syncInBackground(queryClient);
+      const next = res.registry.profiles.find((p) => p.id === res.registry.activeProfileId);
+      if (next) {
+        toast.info(`Switched to ${next.name}`, "Profile data loaded");
+      }
     },
   });
 
@@ -518,13 +525,7 @@ export default function App() {
         </header>
 
         <main className="flex-1 overflow-y-auto p-3.5 sm:p-5 md:p-6">
-          <Suspense
-            fallback={
-              <div className="flex h-40 items-center justify-center text-xs text-slate-400">
-                Loading view...
-              </div>
-            }
-          >
+          <Suspense fallback={<ViewSkeleton />}>
             {activeNav === "logger" && <LoggerView />}
             {activeNav === "routines" && (
               <RoutinesView
@@ -617,6 +618,8 @@ export default function App() {
           onClose={() => setPaletteExercise(null)}
         />
       )}
+
+      <ToastViewport />
     </div>
   );
 }

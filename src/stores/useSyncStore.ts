@@ -11,6 +11,7 @@ import {
   SyncRunSummary,
 } from "../lib/supabaseSync";
 import { extractErrorMessage } from "../lib/units";
+import { toast } from "./useToastStore";
 
 export type SyncStatus = "idle" | "syncing" | "synced" | "error";
 
@@ -175,6 +176,18 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
           summary.profileUpdated
         ) {
           invalidateSyncedQueries(queryClient);
+        }
+        if (!opts?.silent) {
+          const parts: string[] = [];
+          if (summary.pushedEntities > 0) parts.push(`pushed ${summary.pushedEntities}`);
+          if (summary.pulledUpserts > 0) parts.push(`pulled ${summary.pulledUpserts}`);
+          if (summary.photosUploaded + summary.photosDownloaded > 0) {
+            parts.push(`${summary.photosUploaded + summary.photosDownloaded} photos`);
+          }
+          toast.success(
+            "Cloud sync complete",
+            parts.length > 0 ? parts.join(" · ") : "Everything is up to date",
+          );
         }
       } catch (err) {
         const msg = extractErrorMessage(err, "Cloud sync failed");
