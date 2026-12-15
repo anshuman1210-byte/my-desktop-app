@@ -10,20 +10,26 @@ import {
   YAxis,
 } from "recharts";
 import {
+  ArrowLeftRight,
   Camera,
   Columns2,
   Eye,
   EyeOff,
   ImagePlus,
   Lock,
+  Minus,
   Plus,
   Ruler,
+  SlidersHorizontal,
   Trash2,
+  TrendingDown,
+  TrendingUp,
 } from "lucide-react";
 import { ipc, MeasurementMetric, ProgressPhoto } from "../../lib/ipc";
 import { cmToIn, inToCm, kgToLb, lbToKg, todayLocalIsoDate } from "../../lib/units";
 import { useSettingsStore } from "../../stores/useSettingsStore";
 import { useSyncStore } from "../../stores/useSyncStore";
+import { toast } from "../../stores/useToastStore";
 import { ConfirmDialog } from "../../components/ui/ConfirmDialog";
 
 const RANGES: { label: string; days: number | null }[] = [
@@ -146,11 +152,15 @@ function MetricsPanel() {
       });
     },
     onSuccess: () => {
+      const loggedVal = inputValue;
       setInputValue("");
       setInputNotes("");
       queryClient.invalidateQueries({ queryKey: ["measurementMetrics"] });
       queryClient.invalidateQueries({ queryKey: ["measurementSeries"] });
       useSyncStore.getState().scheduleSync(queryClient);
+      toast.success(
+        `Logged ${selectedMetric?.name ?? "measurement"}: ${loggedVal} ${unitLabelFor(selectedMetric)}`.trim(),
+      );
     },
   });
 
@@ -160,6 +170,7 @@ function MetricsPanel() {
       queryClient.invalidateQueries({ queryKey: ["measurementMetrics"] });
       queryClient.invalidateQueries({ queryKey: ["measurementSeries"] });
       useSyncStore.getState().scheduleSync(queryClient);
+      toast.info("Measurement entry deleted");
     },
   });
 
@@ -176,12 +187,14 @@ function MetricsPanel() {
       setNewMetricName("");
       setShowNewMetric(false);
       useSyncStore.getState().scheduleSync(queryClient);
+      toast.success(`Custom metric "${created.name}" created`);
     },
   });
 
   const deleteMetricMut = useMutation({
     mutationFn: (metricId: string) => ipc.deleteMeasurementMetric(metricId),
     onSuccess: (_res, deletedId) => {
+      const deletedName = deletingMetric?.name;
       setDeletingMetric(null);
       if (selectedMetricId === deletedId) {
         setSelectedMetricId("body_weight");
@@ -189,6 +202,7 @@ function MetricsPanel() {
       queryClient.invalidateQueries({ queryKey: ["measurementMetrics"] });
       queryClient.invalidateQueries({ queryKey: ["measurementSeries"] });
       useSyncStore.getState().scheduleSync(queryClient);
+      toast.info(deletedName ? `Deleted metric "${deletedName}"` : "Custom metric deleted");
     },
   });
 
@@ -358,29 +372,65 @@ function MetricsPanel() {
               <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                 {selectedMetric?.name} Trend (Raw vs 7-Day EMA)
               </h2>
-              {series?.latestValue !== null && series?.latestValue !== undefined && (
-                <div className="mt-1 flex flex-wrap gap-4 text-xs text-slate-500">
-                  <span>
-                    Latest:{" "}
-                    <strong className="text-slate-900 dark:text-slate-100">
-                      {toDisplay(series.latestValue, selectedMetric)} {unitLabel}
-                    </strong>
-                  </span>
-                  {series.deltaFromStart !== null && (
-                    <span>
-                      Change:{" "}
-                      <strong
-                        className={
-                          series.deltaFromStart >= 0 ? "text-emerald-500" : "text-blue-400"
-                        }
-                      >
-                        {series.deltaFromStart >= 0 ? "+" : ""}
-                        {toDisplay(series.deltaFromStart, selectedMetric)} {unitLabel}
+              {series?.latestValue !== null && series?.latestValue !== undefined && (() => {
+                const points = series.points ?? [];
+                const firstVal = points.length > 0 ? points[0].valueCanonical : null;
+                const latestEma = points.length > 0 ? points[points.length - 1].ema7Canonical : null;
+                const deltaPct =
+                  series.deltaFromStart !== null && firstVal && firstVal !== 0
+                    ? Math.round((series.deltaFromStart / firstVal) * 1000) / 10
+                    : null;
+                const delta = series.deltaFromStart;
+                const activeRangeLabel = RANGES.find((r) => r.days === days)?.label ?? "ALL";
+                return (
+                  <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+                    <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2.5 py-0.5 text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                      Latest:
+                      <strong className="text-slate-900 dark:text-slate-100">
+                        {toDisplay(series.latestValue, selectedMetric)} {unitLabel}
                       </strong>
                     </span>
-                  )}
-                </div>
-              )}
+                    {latestEma !== null && (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-blue-500/10 px-2.5 py-0.5 text-blue-600 dark:text-blue-400">
+                        7d EMA:
+                        <strong>
+                          {toDisplay(latestEma, selectedMetric)} {unitLabel}
+                        </strong>
+                      </span>
+                    )}
+                    {delta !== null && (
+                      <span
+                        className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-semibold ${
+                          delta > 0
+                            ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
+                            : delta < 0
+                              ? "bg-blue-500/15 text-blue-600 dark:text-blue-400"
+                              : "bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400"
+                        }`}
+                      >
+                        {delta > 0 ? (
+                          <TrendingUp className="h-3 w-3" />
+                        ) : delta < 0 ? (
+                          <TrendingDown className="h-3 w-3" />
+                        ) : (
+                          <Minus className="h-3 w-3" />
+                        )}
+                        {delta > 0 ? "+" : ""}
+                        {toDisplay(delta, selectedMetric)} {unitLabel}
+                        {deltaPct !== null && (
+                          <span className="opacity-80">
+                            ({deltaPct > 0 ? "+" : ""}
+                            {deltaPct}%)
+                          </span>
+                        )}
+                        <span className="text-[10px] font-normal opacity-75">
+                          · {activeRangeLabel}
+                        </span>
+                      </span>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
 
             <div className="flex gap-1">
@@ -543,6 +593,8 @@ function PhotosPanel() {
     null,
     null,
   ]);
+  const [compareMode, setCompareMode] = useState<"side" | "slider">("side");
+  const [sliderPct, setSliderPct] = useState(50);
   const [deletingPhoto, setDeletingPhoto] = useState<ProgressPhoto | null>(null);
   const [privacyBlur, setPrivacyBlur] = useState<boolean>(() => {
     try {
@@ -585,6 +637,7 @@ function PhotosPanel() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["progressPhotos"] });
       useSyncStore.getState().scheduleSync(queryClient);
+      toast.success("Progress photo saved locally (EXIF stripped)");
     },
   });
 
@@ -598,6 +651,7 @@ function PhotosPanel() {
       setDeletingPhoto(null);
       queryClient.invalidateQueries({ queryKey: ["progressPhotos"] });
       useSyncStore.getState().scheduleSync(queryClient);
+      toast.info("Progress photo deleted");
     },
   });
 
@@ -708,30 +762,89 @@ function PhotosPanel() {
         </div>
       </div>
 
-      {/* Side-by-side Compare Panel */}
+      {/* Side-by-side & Drag Slider Compare Panel */}
       {(leftPhoto || rightPhoto) && (
         <div className="rounded-xl border border-blue-500/30 bg-white p-4 dark:bg-[#131822]">
-          <div className="mb-3 flex items-center justify-between">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-blue-500">
-              <Columns2 className="h-4 w-4" />
-              Side-by-Side Comparison
+              {compareMode === "slider" && leftPhoto && rightPhoto ? (
+                <SlidersHorizontal className="h-4 w-4" />
+              ) : (
+                <Columns2 className="h-4 w-4" />
+              )}
+              {compareMode === "slider" && leftPhoto && rightPhoto
+                ? "Before / After Slider"
+                : "Side-by-Side Comparison"}
             </span>
-            <button
-              onClick={() => setCompareIds([null, null])}
-              className="text-xs text-slate-500 hover:text-slate-300"
-            >
-              Clear
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              {leftPhoto && rightPhoto && (
+                <>
+                  <div className="inline-flex items-center rounded-lg border border-slate-200 bg-slate-50 p-0.5 dark:border-slate-700 dark:bg-[#0B0E14]">
+                    <button
+                      type="button"
+                      onClick={() => setCompareMode("side")}
+                      className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-semibold transition ${
+                        compareMode === "side"
+                          ? "bg-blue-600 text-white"
+                          : "text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
+                      }`}
+                    >
+                      <Columns2 className="h-3 w-3" />
+                      Side-by-Side
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCompareMode("slider")}
+                      className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-semibold transition ${
+                        compareMode === "slider"
+                          ? "bg-blue-600 text-white"
+                          : "text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
+                      }`}
+                    >
+                      <SlidersHorizontal className="h-3 w-3" />
+                      Drag Slider
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setCompareIds(([l, r]) => [r, l])}
+                    title="Swap Before and After photos"
+                    className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                  >
+                    <ArrowLeftRight className="h-3 w-3" />
+                    Swap
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                onClick={() => setCompareIds([null, null])}
+                className="text-xs text-slate-500 hover:text-slate-300"
+              >
+                Clear
+              </button>
+            </div>
           </div>
-          <div className="grid grid-cols-2 gap-4">
-            {[leftPhoto, rightPhoto].map((p, idx) => (
-              <ComparePhotoSlot
-                key={p?.id ?? `empty-${idx}`}
-                photo={p}
-                blurred={privacyBlur}
-              />
-            ))}
-          </div>
+
+          {compareMode === "slider" && leftPhoto && rightPhoto ? (
+            <BeforeAfterSlider
+              beforePhoto={leftPhoto}
+              afterPhoto={rightPhoto}
+              blurred={privacyBlur}
+              sliderPct={sliderPct}
+              onChangePct={setSliderPct}
+            />
+          ) : (
+            <div className="grid grid-cols-2 gap-4">
+              {[leftPhoto, rightPhoto].map((p, idx) => (
+                <ComparePhotoSlot
+                  key={p?.id ?? `empty-${idx}`}
+                  photo={p}
+                  blurred={privacyBlur}
+                />
+              ))}
+            </div>
+          )}
         </div>
       )}
 
@@ -855,6 +968,107 @@ function ComparePhotoSlot({
           Click another photo below to compare
         </div>
       )}
+    </div>
+  );
+}
+
+function BeforeAfterSlider({
+  beforePhoto,
+  afterPhoto,
+  blurred,
+  sliderPct,
+  onChangePct,
+}: {
+  beforePhoto: ProgressPhoto;
+  afterPhoto: ProgressPhoto;
+  blurred: boolean;
+  sliderPct: number;
+  onChangePct: (next: number) => void;
+}) {
+  const beforeFullQuery = useQuery({
+    queryKey: ["progressPhotoFull", beforePhoto.id],
+    queryFn: () => ipc.getPhotoFull(beforePhoto.id),
+    staleTime: 5 * 60 * 1000,
+  });
+  const afterFullQuery = useQuery({
+    queryKey: ["progressPhotoFull", afterPhoto.id],
+    queryFn: () => ipc.getPhotoFull(afterPhoto.id),
+    staleTime: 5 * 60 * 1000,
+  });
+
+  const beforeSrc = beforeFullQuery.data ?? beforePhoto.thumbDataUrl;
+  const afterSrc = afterFullQuery.data ?? afterPhoto.thumbDataUrl;
+  const imgCls = `h-full w-full select-none object-cover transition ${
+    blurred ? "scale-105 blur-2xl brightness-75" : ""
+  }`;
+
+  return (
+    <div className="flex flex-col items-center">
+      <div className="relative aspect-[3/4] w-full max-w-md overflow-hidden rounded-xl bg-slate-950 shadow-inner">
+        {/* After layer (right side / base) */}
+        <img
+          src={afterSrc}
+          alt={`After (${afterPhoto.pose})`}
+          draggable={false}
+          className={imgCls}
+        />
+
+        {/* Before layer (left side, clipped smoothly) */}
+        <div
+          className="pointer-events-none absolute inset-0"
+          style={{ clipPath: `inset(0 ${100 - sliderPct}% 0 0)` }}
+        >
+          <img
+            src={beforeSrc}
+            alt={`Before (${beforePhoto.pose})`}
+            draggable={false}
+            className={imgCls}
+          />
+        </div>
+
+        {/* Date badges */}
+        <span className="pointer-events-none absolute left-2.5 top-2.5 rounded-md bg-black/65 px-2 py-0.5 text-[11px] font-semibold text-white backdrop-blur-xs">
+          Before · {beforePhoto.recordedAt.slice(0, 10)}
+        </span>
+        <span className="pointer-events-none absolute right-2.5 top-2.5 rounded-md bg-black/65 px-2 py-0.5 text-[11px] font-semibold text-white backdrop-blur-xs">
+          After · {afterPhoto.recordedAt.slice(0, 10)}
+        </span>
+
+        {/* Privacy Blur Overlay */}
+        {blurred && (
+          <span className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-1 text-white/90">
+            <Lock className="h-6 w-6" />
+            <span className="text-[11px] font-semibold uppercase tracking-wider">
+              Privacy Blur Active
+            </span>
+          </span>
+        )}
+
+        {/* Vertical divider + handle */}
+        <div
+          className="pointer-events-none absolute inset-y-0 z-10 w-0.5 bg-white/90 shadow-[0_0_8px_rgba(0,0,0,0.65)]"
+          style={{ left: `${sliderPct}%` }}
+        >
+          <div className="absolute left-1/2 top-1/2 flex h-8 w-8 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-2 border-white bg-blue-600 text-white shadow-lg">
+            <ArrowLeftRight className="h-4 w-4" />
+          </div>
+        </div>
+
+        {/* Full-area accessible range control for mouse, touch, and keyboard */}
+        <input
+          type="range"
+          min={0}
+          max={100}
+          value={sliderPct}
+          onChange={(e) => onChangePct(Number(e.target.value))}
+          aria-label="Before and after comparison split position"
+          className="absolute inset-0 z-20 h-full w-full cursor-ew-resize opacity-0"
+        />
+      </div>
+      <p className="mt-2 text-[11px] text-slate-500">
+        Drag across the photo (or use arrow keys) to compare {beforePhoto.recordedAt.slice(0, 10)} vs{" "}
+        {afterPhoto.recordedAt.slice(0, 10)}.
+      </p>
     </div>
   );
 }
