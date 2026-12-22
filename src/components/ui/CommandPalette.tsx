@@ -335,28 +335,31 @@ export function CommandPalette({
   return (
     <div
       onClick={onClose}
-      className="fixed inset-0 z-50 flex items-start justify-center bg-black/60 pt-24 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-start justify-center bg-black/60 px-3 pt-[calc(env(safe-area-inset-top,0px)+1rem)] backdrop-blur-xs sm:px-4 sm:pt-24"
     >
       <div
         onClick={(e) => e.stopPropagation()}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Quick Jump Command Palette"
         className="w-full max-w-lg overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-[#131822]"
       >
         <div className="flex items-center gap-3 border-b border-slate-200 px-4 py-3 dark:border-slate-800">
-          <Search className="h-4 w-4 text-slate-400" />
+          <Search className="h-4 w-4 shrink-0 text-slate-400" />
           <input
             type="text"
             autoFocus
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Jump to a view, search exercise form guides, open plates, or switch profile..."
+            placeholder="Jump to a view, exercise, plates, or profile..."
             className="w-full bg-transparent text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none dark:text-slate-100"
           />
-          <kbd className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-500 dark:bg-slate-800">
+          <kbd className="hidden rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-500 sm:inline-block dark:bg-slate-800">
             ESC
           </kbd>
         </div>
 
-        <div className="max-h-80 overflow-y-auto p-2">
+        <div className="max-h-[65dvh] overflow-y-auto p-2 sm:max-h-80">
           {items.length === 0 ? (
             <div className="p-6 text-center text-xs text-slate-500">
               No matching commands

@@ -185,7 +185,7 @@ export function ExerciseHistoryModal({
         role="dialog"
         aria-modal="true"
         aria-label={`${target.exerciseName} History`}
-        className="flex max-h-[88vh] w-full max-w-xl flex-col overflow-hidden rounded-t-2xl border border-slate-200 bg-white shadow-2xl sm:rounded-2xl dark:border-slate-800 dark:bg-[#151923]"
+        className="safe-bottom-sheet flex max-h-[88dvh] w-full max-w-xl flex-col overflow-hidden rounded-t-2xl border border-slate-200 bg-white shadow-2xl sm:rounded-2xl dark:border-slate-800 dark:bg-[#151923]"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}

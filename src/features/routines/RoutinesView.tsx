@@ -759,11 +759,11 @@ export function RoutinesView({
       {sharingRoutine && (
         <div
           onClick={() => setSharingRoutine(null)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 p-0 backdrop-blur-xs sm:items-center sm:p-4"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl dark:border-slate-800 dark:bg-[#131822]"
+            className="safe-bottom-sheet max-h-[90dvh] w-full max-w-lg overflow-y-auto rounded-t-2xl border border-slate-200 bg-white p-5 shadow-2xl sm:rounded-2xl dark:border-slate-800 dark:bg-[#131822]"
           >
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
@@ -847,11 +847,11 @@ export function RoutinesView({
       {showImportModal && (
         <div
           onClick={() => !importBusy && setShowImportModal(false)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 p-0 backdrop-blur-xs sm:items-center sm:p-4"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl dark:border-slate-800 dark:bg-[#131822]"
+            className="safe-bottom-sheet max-h-[90dvh] w-full max-w-lg overflow-y-auto rounded-t-2xl border border-slate-200 bg-white p-5 shadow-2xl sm:rounded-2xl dark:border-slate-800 dark:bg-[#131822]"
           >
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
@@ -931,11 +931,11 @@ export function RoutinesView({
       {showTemplates && (
         <div
           onClick={() => !installingProgramId && setShowTemplates(false)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 p-0 backdrop-blur-xs sm:items-center sm:p-4"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="flex max-h-[85dvh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-[#131822]"
+            className="safe-bottom-sheet flex max-h-[90dvh] w-full max-w-2xl flex-col overflow-hidden rounded-t-2xl border border-slate-200 bg-white shadow-2xl sm:max-h-[85dvh] sm:rounded-2xl dark:border-slate-800 dark:bg-[#131822]"
           >
             <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4 dark:border-slate-800">
               <div>
@@ -1340,6 +1340,7 @@ function RoutineEditor({
                   Rest:
                   <input
                     type="number"
+                    inputMode="numeric"
                     min={0}
                     step={15}
                     value={ex.restSeconds ?? 90}
@@ -1463,6 +1464,7 @@ function RoutineEditor({
                       <div className="col-span-4">
                         <input
                           type="number"
+                          inputMode="numeric"
                           min={0}
                           value={s.targetRepsMin ?? ""}
                           onChange={(e) =>
@@ -1477,6 +1479,7 @@ function RoutineEditor({
                       <div className="col-span-4">
                         <input
                           type="number"
+                          inputMode="numeric"
                           min={0}
                           value={s.targetRepsMax ?? ""}
                           onChange={(e) =>
@@ -1493,6 +1496,7 @@ function RoutineEditor({
                     <div className="col-span-8">
                       <input
                         type="text"
+                        inputMode="decimal"
                         defaultValue={formatDurationInput(s.targetDurationS)}
                         onBlur={(e) =>
                           updateSet(exIdx, sIdx, {
@@ -1508,6 +1512,7 @@ function RoutineEditor({
                       <div className="col-span-4">
                         <input
                           type="number"
+                          inputMode="decimal"
                           min={0}
                           step="0.1"
                           defaultValue={displayDistanceNumber(s.targetDistanceM, distanceUnit)}
@@ -1526,6 +1531,7 @@ function RoutineEditor({
                       <div className="col-span-4">
                         <input
                           type="text"
+                          inputMode="decimal"
                           defaultValue={formatDurationInput(s.targetDurationS)}
                           onBlur={(e) =>
                             updateSet(exIdx, sIdx, {
@@ -1542,6 +1548,7 @@ function RoutineEditor({
                       <div className="col-span-3">
                         <input
                           type="number"
+                          inputMode="decimal"
                           min={0}
                           step="0.5"
                           defaultValue={displayWeightNumber(s.targetWeightKg, unit)}
@@ -1557,6 +1564,7 @@ function RoutineEditor({
                       <div className="col-span-2">
                         <input
                           type="number"
+                          inputMode="numeric"
                           min={0}
                           value={s.targetRepsMin ?? ""}
                           onChange={(e) =>
@@ -1571,6 +1579,7 @@ function RoutineEditor({
                       <div className="col-span-3">
                         <input
                           type="number"
+                          inputMode="numeric"
                           min={0}
                           value={s.targetRepsMax ?? ""}
                           onChange={(e) =>
@@ -1587,6 +1596,7 @@ function RoutineEditor({
                   <div className="col-span-2">
                     <input
                       type="number"
+                      inputMode="decimal"
                       min={5}
                       max={10}
                       step={0.5}
