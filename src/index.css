@@ -30,6 +30,15 @@
     background: rgba(148, 163, 184, 0.45);
   }
 
+  button,
+  a,
+  input,
+  select,
+  textarea,
+  [role="button"] {
+    touch-action: manipulation;
+  }
+
   button:focus-visible,
   a:focus-visible,
   [role="button"]:focus-visible,
@@ -48,6 +57,19 @@
 
 .safe-bottom {
   padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 0.5rem);
+}
+
+.safe-bottom-sheet {
+  padding-bottom: max(1rem, env(safe-area-inset-bottom, 0px));
+}
+
+/* Prevent iOS WKWebView/Safari auto-zoom when focusing inputs <16px on phone viewports */
+@media (max-width: 767px) {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]),
+  select,
+  textarea {
+    font-size: 16px;
+  }
 }
 
 @keyframes toast-in {
