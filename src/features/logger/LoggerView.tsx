@@ -77,6 +77,7 @@ import {
 import { PlateCalcModal } from "../../components/ui/PlateCalcModal";
 import { shareOrDownloadWorkoutCard } from "../../lib/workoutShareCard";
 import { buildWorkoutTextSummary } from "../../lib/workoutSummary";
+import { loadSampleDemoData } from "../../lib/loadDemoData";
 import {
   READINESS_TAG_MAP,
   READINESS_TAGS,
@@ -136,6 +137,8 @@ export function LoggerView() {
   const queryClient = useQueryClient();
   const settings = useSettingsStore((s) => s.settings);
   const saveSettings = useSettingsStore((s) => s.save);
+  const hydrateSettings = useSettingsStore((s) => s.hydrate);
+  const stopTimer = useTimerStore((s) => s.stop);
   const unit = settings?.units.weight ?? "kg";
   const distanceUnit = settings?.units.distance ?? "km";
   const showRpe = settings?.logger.showRpeColumn ?? true;
@@ -272,6 +275,28 @@ export function LoggerView() {
     },
     onSuccess: (data) => {
       queryClient.setQueryData(["activeWorkout"], data);
+    },
+  });
+
+  const demoLoadMut = useMutation({
+    mutationFn: async () => {
+      if (!settings) throw new Error("Settings not loaded yet");
+      return loadSampleDemoData({
+        mode: "isolated_profile",
+        currentSettings: settings,
+        hydrateSettings,
+        stopTimer,
+        queryClient,
+      });
+    },
+    onSuccess: (res) => {
+      toast.success(
+        `${res.profileName} ready`,
+        `Loaded ${res.summary.workoutsImported} workouts, ${res.summary.routinesImported} routines & ${res.summary.measurementsImported} measurements`,
+      );
+    },
+    onError: (err) => {
+      toast.error("Could not load demo profile", extractErrorMessage(err));
     },
   });
 
@@ -648,6 +673,30 @@ export function LoggerView() {
           <section className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs text-amber-700 dark:text-amber-300">
             <div className="font-bold">🌿 Deload Week Recommended</div>
             <p className="mt-0.5 opacity-90">{fatigueQuery.data.reason}</p>
+          </section>
+        )}
+
+        {/* Quick 8-Week Demo Showcase Banner (shown when current profile has minimal history) */}
+        {(profileStatsQuery.data?.totalWorkouts ?? 0) <= 2 && (
+          <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-500/30 bg-emerald-500/5 px-4 py-3">
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
+                <Sparkles className="h-3.5 w-3.5 shrink-0" />
+                Want to see every chart, heatmap &amp; PR tracker in action?
+              </div>
+              <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                Opens an isolated Demo Athlete profile with 8 weeks of workouts &amp; body measurements (keeps your profile untouched).
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={demoLoadMut.isPending || !settings}
+              onClick={() => demoLoadMut.mutate()}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm hover:bg-emerald-500 disabled:opacity-50"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              {demoLoadMut.isPending ? "Loading Demo..." : "Load Demo Athlete"}
+            </button>
           </section>
         )}
 

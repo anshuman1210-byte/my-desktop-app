@@ -16,7 +16,8 @@ import {
   X,
 } from "lucide-react";
 import { ipc, UserProfile } from "../../lib/ipc";
-import { formatVolume, initialsFor } from "../../lib/units";
+import { loadSampleDemoData } from "../../lib/loadDemoData";
+import { extractErrorMessage, formatVolume, initialsFor } from "../../lib/units";
 import { useSettingsStore } from "../../stores/useSettingsStore";
 import { useSyncStore } from "../../stores/useSyncStore";
 import { useTimerStore } from "../../stores/useTimerStore";
@@ -51,7 +52,8 @@ const LEVELS: { value: UserProfile["experienceLevel"]; label: string }[] = [
 
 export function ProfileView() {
   const queryClient = useQueryClient();
-  const unit = useSettingsStore((s) => s.settings?.units.weight ?? "kg");
+  const settings = useSettingsStore((s) => s.settings);
+  const unit = settings?.units.weight ?? "kg";
   const hydrateSettings = useSettingsStore((s) => s.hydrate);
   const stopTimer = useTimerStore((s) => s.stop);
 
@@ -130,6 +132,28 @@ export function ProfileView() {
     },
   });
 
+  const demoProfileMut = useMutation({
+    mutationFn: async () => {
+      if (!settings) throw new Error("Settings not loaded yet");
+      return loadSampleDemoData({
+        mode: "isolated_profile",
+        currentSettings: settings,
+        hydrateSettings,
+        stopTimer,
+        queryClient,
+      });
+    },
+    onSuccess: (res) => {
+      toast.success(
+        `${res.createdNewProfile ? "Created" : "Switched to"} ${res.profileName}`,
+        `${res.summary.workoutsImported} workouts · ${res.summary.routinesImported} routines · ${res.summary.measurementsImported} measurements`,
+      );
+    },
+    onError: (err) => {
+      toast.error("Could not load demo profile", extractErrorMessage(err));
+    },
+  });
+
   if (!registry || !activeProfile || !draft) {
     return <ViewSkeleton />;
   }
@@ -174,6 +198,16 @@ export function ProfileView() {
           >
             <Copy className="h-4 w-4" />
             Copy Stats
+          </button>
+          <button
+            type="button"
+            disabled={demoProfileMut.isPending || !settings}
+            onClick={() => demoProfileMut.mutate()}
+            title="Create or switch to an isolated Demo Athlete profile with 8 weeks of sample workouts, PRs, and measurements"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-sm font-medium text-emerald-700 hover:bg-emerald-500/20 disabled:opacity-50 dark:text-emerald-300"
+          >
+            <Sparkles className="h-4 w-4" />
+            {demoProfileMut.isPending ? "Loading Demo..." : "Demo Profile"}
           </button>
           <button
             onClick={() => setShowCreateModal(true)}
