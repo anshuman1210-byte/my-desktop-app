@@ -229,9 +229,9 @@ function MetricsPanel() {
   );
 
   return (
-    <div className="grid flex-1 grid-cols-1 gap-5 overflow-hidden lg:grid-cols-12">
+    <div className="grid flex-1 grid-cols-1 gap-5 overflow-y-auto pb-8 lg:grid-cols-12 lg:overflow-hidden lg:pb-0">
       {/* Left Metric Selector */}
-      <div className="flex flex-col rounded-xl border border-slate-200 bg-white lg:col-span-4 dark:border-slate-800/80 dark:bg-[#131822]">
+      <div className="flex max-h-56 flex-col rounded-xl border border-slate-200 bg-white lg:col-span-4 lg:max-h-none dark:border-slate-800/80 dark:bg-[#131822]">
         <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3 dark:border-slate-800">
           <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">
             Metrics
@@ -319,7 +319,7 @@ function MetricsPanel() {
       </div>
 
       {/* Right Detail & Trend Panel */}
-      <div className="space-y-5 overflow-y-auto pr-1 lg:col-span-8">
+      <div className="space-y-5 lg:col-span-8 lg:overflow-y-auto lg:pr-1">
         {/* Quick Log Bar */}
         <form
           onSubmit={(e) => {
@@ -334,6 +334,7 @@ function MetricsPanel() {
             </label>
             <input
               type="number"
+              inputMode="decimal"
               step="0.1"
               required
               value={inputValue}
