@@ -11,6 +11,7 @@ import {
   Moon,
   RotateCcw,
   ShieldCheck,
+  Sparkles,
   Sun,
   Timer,
   Upload,
@@ -24,16 +25,19 @@ import {
   TimerSoundPreset,
 } from "../../lib/ipc";
 import { downloadOrShareTextFile, extractErrorMessage } from "../../lib/units";
+import { loadSampleDemoData } from "../../lib/loadDemoData";
 import { useSettingsStore } from "../../stores/useSettingsStore";
 import { useSyncStore } from "../../stores/useSyncStore";
-import { playTimerChime } from "../../stores/useTimerStore";
+import { playTimerChime, useTimerStore } from "../../stores/useTimerStore";
 import { toast } from "../../stores/useToastStore";
 import { ConfirmDialog } from "../../components/ui/ConfirmDialog";
 import { CloudSyncCard } from "./CloudSyncCard";
 
 export function SettingsView({ bootstrap }: { bootstrap?: BootstrapInfo }) {
   const queryClient = useQueryClient();
-  const { settings, save } = useSettingsStore();
+  const { settings, save, hydrate: hydrateSettings } = useSettingsStore();
+  const stopTimer = useTimerStore((s) => s.stop);
+  const [confirmLoadDemoCurrent, setConfirmLoadDemoCurrent] = useState(false);
   const jsonInputRef = useRef<HTMLInputElement>(null);
   const csvInputRef = useRef<HTMLInputElement>(null);
   const [csvFormat, setCsvFormat] = useState<"hevy" | "strong">("hevy");
@@ -125,6 +129,37 @@ export function SettingsView({ bootstrap }: { bootstrap?: BootstrapInfo }) {
     onError: (err) => {
       setStatusMessage(null);
       setErrorMessage(extractErrorMessage(err, "Failed to create SQLite backup"));
+    },
+  });
+
+  const loadDemoMut = useMutation({
+    mutationFn: async (mode: "isolated_profile" | "current_profile") => {
+      if (!settings) throw new Error("Settings not loaded yet");
+      return loadSampleDemoData({
+        mode,
+        currentSettings: settings,
+        hydrateSettings,
+        stopTimer,
+        queryClient,
+      });
+    },
+    onSuccess: (res, mode) => {
+      setConfirmLoadDemoCurrent(false);
+      setErrorMessage(null);
+      const details = `${res.summary.workoutsImported} workouts, ${res.summary.routinesImported} routines, ${res.summary.measurementsImported} measurements`;
+      setStatusMessage(
+        mode === "isolated_profile"
+          ? `Loaded 8-week sample data into isolated "${res.profileName}" profile (${details}). Switch back to your main profile anytime in Profile.`
+          : `Loaded 8-week sample data into "${res.profileName}" (${details}).`,
+      );
+      toast.success(`Demo data ready in ${res.profileName}`, details);
+    },
+    onError: (err) => {
+      setConfirmLoadDemoCurrent(false);
+      setStatusMessage(null);
+      const msg = extractErrorMessage(err, "Failed to load sample demo data");
+      setErrorMessage(msg);
+      toast.error("Failed to load sample data", msg);
     },
   });
 
@@ -964,6 +999,40 @@ export function SettingsView({ bootstrap }: { bootstrap?: BootstrapInfo }) {
           </button>
         </div>
 
+        {/* 8-Week Sample Demo Dataset */}
+        <div className="mt-5 rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-slate-100">
+                <Sparkles className="h-4 w-4 text-emerald-500" />
+                Explore With 8-Week Sample Demo Data
+              </div>
+              <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                Populates 32 workouts (Push/Pull/Legs + 5K Run &amp; Row), 4 scheduled routines, PR progression, and 8 weeks of body measurements so every chart, heatmap, and strength standard lights up.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={loadDemoMut.isPending || !settings}
+                onClick={() => loadDemoMut.mutate("isolated_profile")}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                {loadDemoMut.isPending ? "Loading..." : "Open Demo Athlete Profile"}
+              </button>
+              <button
+                type="button"
+                disabled={loadDemoMut.isPending || !settings}
+                onClick={() => setConfirmLoadDemoCurrent(true)}
+                className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+              >
+                Add to Current Profile
+              </button>
+            </div>
+          </div>
+        </div>
+
         {/* Hevy / Strong CSV Importer */}
         <div className="mt-5 rounded-lg border border-slate-200 bg-slate-50 p-4 dark:border-slate-800 dark:bg-[#0B0E14]">
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1219,6 +1288,18 @@ export function SettingsView({ bootstrap }: { bootstrap?: BootstrapInfo }) {
             setConfirmResetPrefs(false);
             toast.success("Preferences reset to factory defaults");
           }}
+        />
+      )}
+
+      {confirmLoadDemoCurrent && (
+        <ConfirmDialog
+          title="Add 8-Week Sample Data to Current Profile?"
+          description="This will import 32 sample workouts, 4 routines, and 80 body measurements directly into your currently active profile (a pre-import SQLite safety backup is created automatically). If you want to keep your personal history separate, cancel and click 'Open Demo Athlete Profile' instead."
+          confirmLabel="Add Sample Data"
+          tone="primary"
+          isPending={loadDemoMut.isPending}
+          onCancel={() => setConfirmLoadDemoCurrent(false)}
+          onConfirm={() => loadDemoMut.mutate("current_profile")}
         />
       )}
 
